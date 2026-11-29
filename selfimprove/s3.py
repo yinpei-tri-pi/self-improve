@@ -85,6 +85,12 @@ def write_json(uri: str, obj: Any) -> None:
     write_bytes(uri, json.dumps(obj, indent=1, default=str).encode(), "application/json")
 
 
+def delete(uri: str) -> None:
+    """Delete one object (no error when it is not there)."""
+    bucket, key = split(uri)
+    client().delete_object(Bucket=bucket, Key=key)
+
+
 def iter_keys(prefix_uri: str) -> Iterator[tuple[str, int]]:
     """(uri, size) of every object under the prefix."""
     bucket, prefix = split(prefix_uri)

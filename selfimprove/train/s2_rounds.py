@@ -41,6 +41,37 @@ def launch_record(cfg: Config, k: int) -> dict | None:
     return s3.read_json(f"{ckpt_root(cfg, k)}/_launch.json", default=None)
 
 
+def job_state(cfg: Config, name: str, queue: str) -> str | None:
+    """The round job's AWS Batch status (SUBMITTED ... RUNNING, SUCCEEDED, FAILED), None when not found."""
+    import boto3
+
+    b = boto3.Session(profile_name=cfg.get("aws_profile") or None, region_name=cfg.region).client("batch")
+    jobs = b.list_service_jobs(jobQueue=queue, filters=[{"name": "JOB_NAME", "values": [name]}]).get("jobSummaryList", [])
+    return str(sorted(jobs, key=lambda j: j.get("createdAt", 0))[-1].get("status")) if jobs else None
+
+
+def retry_if_ended(cfg: Config, k: int, rec: dict, log=print) -> bool:
+    """A round job that ended FAILED (a spot interruption, a crash, a cancel) without its final checkpoint: archive the
+    attempt and clear the record, so the next check submits the round again (up to s2.round.max_retries times).
+    True when it was cleared."""
+    if not rec.get("job_name") or final_of(rec["checkpoint_uri"], int(rec["steps"])):
+        return False
+    state = job_state(cfg, rec["job_name"], rec["queue"])
+    if state != "FAILED":
+        return False
+    tries = int(rec.get("attempt", 1))
+    if tries > int(cfg["s2"]["round"].get("max_retries", 5)):
+        if not rec.get("gave_up"):
+            s3.write_json(f"{ckpt_root(cfg, k)}/_launch.json", {**rec, "gave_up": True})
+            log(f"round {k} S2: {rec['job_name']} FAILED after {tries} attempts; not submitting again")
+        return False
+    s3.write_json(f"{ckpt_root(cfg, k)}/_attempts/{tries:02d}.json", {**rec, "ended": state,
+                                                                       "noted": time.strftime("%Y-%m-%d %H:%M:%S")})
+    s3.delete(f"{ckpt_root(cfg, k)}/_launch.json")
+    log(f"round {k} S2: {rec['job_name']} FAILED (attempt {tries}); starting it over")
+    return True
+
+
 def final_of(run_uri: str, steps: int) -> str | None:
     """The run's final checkpoint folder (with a trailing /) once it is complete, else None."""
     ck = f"{run_uri.rstrip('/')}/checkpoint-{int(steps)}"
@@ -96,8 +127,10 @@ def submit(cfg: Config, k: int, *, dry_run: bool = False, log=print) -> dict | N
     """Round k's System2 job, when it can start; None when it waits (or is already submitted)."""
     import yaml
 
-    if launch_record(cfg, k):
+    rec = launch_record(cfg, k)
+    if rec and not retry_if_ended(cfg, k, rec, log=log):
         return None
+    attempt = int(rec.get("attempt", 1)) + 1 if rec else sum(1 for _ in s3.iter_keys(f"{ckpt_root(cfg, k)}/_attempts/")) + 1
     meta = s3.read_json(f"{s2_shard_uri(cfg, k)}/_DONE", default=None)
     if not meta:
         return None
@@ -123,7 +156,8 @@ def submit(cfg: Config, k: int, *, dry_run: bool = False, log=print) -> dict | N
            "new_fraction": conf["training"]["new_fraction"], "epochs": cfg["s2"]["round"]["epochs"],
            "lr": [conf["training"][x] for x in ("learning_rate", "vit_lr", "aligner_lr")],
            "checkpoint_uri": f"{ckpt_root(cfg, k)}/{exp.group(1) if exp else ''}/",
-           "config": str(path), "submitted": time.strftime("%Y-%m-%d %H:%M:%S"), "dry_run": dry_run}
+           "config": str(path), "submitted": time.strftime("%Y-%m-%d %H:%M:%S"), "dry_run": dry_run,
+           "attempt": attempt}
     if dry_run:
         log(f"round {k} S2 (dry run): {json.dumps(rec)}")
         return rec

@@ -135,9 +135,9 @@ def launch(cfg: Config, k: int, ckpt_uri: str, *, dry_run: bool = False, image_t
     out = subprocess.run(cmd, cwd=os.path.expanduser(t["openpi_dir"]), env=env, capture_output=True, text=True)
     record.update(command=" ".join(shlex.quote(c) for c in cmd), returncode=out.returncode,
                   output=(out.stdout + out.stderr)[-6000:])
-    m = re.search(r"Queued (\S+) ->", out.stdout)
+    m = re.search(r"Queued (\S+) -> (\S+)", out.stdout)
     if m:
-        record["job_name"] = m.group(1)
+        record["job_name"], record["queue"] = m.group(1), m.group(2)
     m = re.search(r"Image: (\S+)", out.stdout) or re.search(r"(\d+\.dkr\.ecr\.[^\s]+:[^\s]+)", out.stdout)
     if m:
         record["image"] = m.group(1)
@@ -178,8 +178,14 @@ def job_status(cfg: Config, job_name: str) -> dict:
     queue = t.get("queue_full_name") or f"fss-{t.get('queue', 'vla')}-{t.get('instance_type', 'p5')}-48xlarge-{cfg.region}"
     batch = session.client("batch")
     out: dict = {"queue": queue}
-    jobs = batch.list_service_jobs(jobQueue=queue, filters=[{"name": "JOB_NAME", "values": [job_name]}]).get(
-        "jobSummaryList", [])
+    jobs = []
+    # the configured queue first, then the other VLA p5 queues (a job submitted before a queue change stays findable)
+    for q in dict.fromkeys([queue, "fss-vla-p5-48xlarge-us-west-2", "fss-vla-spot-p5-48xlarge-us-west-2"]):
+        jobs = batch.list_service_jobs(jobQueue=q, filters=[{"name": "JOB_NAME", "values": [job_name]}]).get(
+            "jobSummaryList", [])
+        if jobs:
+            out["queue"] = q
+            break
     if not jobs:
         return {**out, "status": "Queued", "batch_status": "not listed yet"}
     job = sorted(jobs, key=lambda j: j.get("createdAt", 0))[-1]

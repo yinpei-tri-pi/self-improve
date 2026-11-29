@@ -35,6 +35,12 @@ train:
   steps: 25000
   save_interval: 25000
   warmup_steps: 2000
+  # (the user, 2026-11-28) the VLA SPOT queue at priority 150 (the reserved queue was full: 31 h waits at 150), 1 day
+  # (S1 trains in ~14-15 h); a spot interruption just starts the job over (no resume for multi-node), up to 5 times
+  queue_full_name: fss-vla-spot-p5-48xlarge-us-west-2
+  queue_priority: 150
+  max_run_days: 1
+  max_retries: 5
 cluster:
   rollout_address: http://10.242.5.98:8265   # the running head: the scheduler never runs ray up itself
 dashboard:
@@ -76,7 +82,8 @@ s2:
     learning_rate: 5.0e-6
     vit_lr: 1.0e-6
     aligner_lr: 5.0e-6
-    queue_full_name: fss-vla-p5-48xlarge-us-west-2
+    queue_full_name: fss-vla-spot-p5-48xlarge-us-west-2   # (the user, 2026-11-28) spot, priority 150, 1 day
     queue_priority: 150
+    max_retries: 5                      # an interrupted or failed round S2 starts over (final checkpoint only: no resume)
     image_tag: "20261126-si-mixed-v2"   # the base's image (mixed mode: the 'base' channel at 1 - new_fraction)
-    max_run_days: 2
+    max_run_days: 1

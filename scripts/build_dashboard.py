@@ -143,11 +143,42 @@ def _wandb_loss(cfg, k: int) -> list:
         return []
 
 
+#: every queue a job of the loop may have been submitted to (the user moved S1 / round S2 to spot on 2026-11-28)
+ALL_QUEUES = ["fss-vla-p5-48xlarge-us-west-2", "fss-vla-spot-p5-48xlarge-us-west-2"]
+_TERMINAL = ("SUCCEEDED", "FAILED")
+
+
+def _registry_path(cfg) -> Path:
+    return Path(cfg.work_dir) / "jobs.json"
+
+
+def _registry(cfg) -> dict:
+    """{job name: {"queue", "live" (once finished), "cw": {kind: progress} (once finished)}} on this machine."""
+    try:
+        return json.loads(_registry_path(cfg).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _registry_put(cfg, name: str, **fields) -> None:
+    reg = _registry(cfg)
+    reg.setdefault(name, {}).update(fields)
+    path = _registry_path(cfg)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(reg, indent=1))
+    tmp.replace(path)
+
+
 def _job_live(cfg, name: str | None, queues: list[str]) -> dict:
-    """A submitted training job's live status: the AWS Batch service job (by name, on the given queues) and the SageMaker
-    training job it started ({} when not found)."""
+    """A submitted training job's live status: the AWS Batch service job and the SageMaker training job it started
+    ({} when not found). The job is looked up on the queue it was submitted to (the local registry), else on the
+    given queues and then every queue of the loop; a finished job's state comes from the registry."""
     if not name:
         return {}
+    known = _registry(cfg).get(name) or {}
+    if (known.get("live") or {}).get("batch") in _TERMINAL:
+        return known["live"]
+    queues = list(dict.fromkeys(([known["queue"]] if known.get("queue") else []) + [q for q in queues if q] + ALL_QUEUES))
     try:
         import boto3
 
@@ -175,16 +206,29 @@ def _job_live(cfg, name: str | None, queues: list[str]) -> dict:
                            instances=f"{tj['ResourceConfig']['InstanceCount']} x {tj['ResourceConfig']['InstanceType']}",
                            max_run_h=round(tj.get("StoppingCondition", {}).get("MaxRuntimeInSeconds", 0) / 3600, 1),
                            history=[f"{h['StartTime'].strftime('%H:%M')} {h['Status']}" for h in tj.get("SecondaryStatusTransitions", [])][-6:])
+            done = out.get("batch") in _TERMINAL and (not arn or out.get("sagemaker") in ("Completed", "Failed", "Stopped"))
+            _registry_put(cfg, name, queue=q, **({"live": out} if done else {}))
             return out
     except Exception as exc:  # noqa: BLE001
         return {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
     return {"batch": "not found on " + ", ".join(queues)}
 
 
-def _cw_progress(cfg, sm_job: str | None, kind: str) -> dict:
-    """{"step", "loss", "sec_per_step", "points": [[step, loss], ...]} from the training job's CloudWatch log ({} if none)."""
+def _cw_progress(cfg, sm_job: str | None, kind: str, job_name: str | None = None) -> dict:
+    """{"step", "loss", "sec_per_step", "points": [[step, loss], ...]} from the training job's CloudWatch log ({} if none).
+    A finished job's (``job_name`` in the registry with a final state) is read once and then kept in the registry."""
     if not sm_job:
         return {}
+    known = _registry(cfg).get(job_name or "") or {}
+    if (known.get("cw") or {}).get(kind) and (known.get("live") or {}).get("batch") in _TERMINAL:
+        return known["cw"][kind]
+    out = _cw_read(cfg, sm_job, kind)
+    if job_name and out.get("points") and (known.get("live") or {}).get("batch") in _TERMINAL:
+        _registry_put(cfg, job_name, cw={**(known.get("cw") or {}), kind: out})
+    return out
+
+
+def _cw_read(cfg, sm_job: str, kind: str) -> dict:
     import re
 
     try:
@@ -242,7 +286,7 @@ def _s2_tracked(cfg, card: dict, job: dict | None, now_running: list, k) -> dict
     if not job or not job.get("name"):
         return card
     live = _job_live(cfg, job.get("name"), job.get("queues") or ["fss-vla-p5-48xlarge-us-west-2"])
-    cw = _cw_progress(cfg, live.get("sagemaker_job"), "s2")
+    cw = _cw_progress(cfg, live.get("sagemaker_job"), "s2", job.get("name"))
     if job.get("steps"):
         card["steps"] = int(job["steps"])
     if cw.get("points"):
@@ -399,13 +443,14 @@ def live_state(config: str) -> dict:
                          "uri": f"{s2_uri(cfg, k)}/", "local": str(cfg.work_dir / f"iter_{k:02d}" / "s2_training_shard")}
         job = tr_s.get("job") or {}
         tr_status = MAP.get(tr_s.get("status", "pending"), "queued")
-        live = _job_live(cfg, (tr_s.get("launch") or {}).get("job_name"),
-                         [t.get("queue_full_name") or "fss-vla-p5-48xlarge-us-west-2"]) if tr_status in ("running", "done", "failed") else {}
+        live = _job_live(cfg, (tr_s.get("launch") or {}).get("job_name"),   # the queue it was submitted to first
+                         [(tr_s.get("launch") or {}).get("queue"), t.get("queue_full_name")]) if tr_status in ("running", "done", "failed") else {}
         if tr_status != "done":
             tr_status = _live_status(live, tr_status)
         ckpts = launch.find_checkpoints(cfg, k) if tr_status in ("running", "done") else []
         loss = _wandb_loss(cfg, k) if tr_status in ("running", "done") else []
-        cw = _cw_progress(cfg, live.get("sagemaker_job"), "s1") if tr_status in ("running", "done", "failed") else {}
+        cw = (_cw_progress(cfg, live.get("sagemaker_job"), "s1", (tr_s.get("launch") or {}).get("job_name"))
+              if tr_status in ("running", "done", "failed") else {})
         if not loss and cw.get("points"):
             loss = cw["points"]
         steps = int(t["steps"])
@@ -419,7 +464,9 @@ def live_state(config: str) -> dict:
                     "data": (f"{pre['s1']['samples']:,} rollout samples ({float(t.get('new_data_fraction', 0.8)):.0%} of "
                              f"each batch) + the base set" if pre.get("s1") else None),
                     "started": job.get("start") or tr_s.get("submitted"),
-                    "queue": f"{t.get('queue_full_name') or t.get('queue')} (priority {t.get('queue_priority')})",
+                    # the queue the job ran on (round 0 / 1: the reserved VLA queue; round 2 on: VLA spot), not today's config
+                    "queue": (f"{live['queue']} (priority {live.get('priority')})" if live.get("queue") else
+                              f"{t.get('queue_full_name') or t.get('queue')} (priority {t.get('queue_priority')})"),
                     "job_state": (f"{live.get('batch')} (Batch) / {live.get('sagemaker')} - {live.get('secondary')} (SageMaker)"
                                   if live.get("sagemaker") else (live.get("batch") or job.get("secondary") or job.get("batch_status"))),
                     "live": live,
