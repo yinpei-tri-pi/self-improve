@@ -477,6 +477,10 @@ def live_state(config: str) -> dict:
         start_s2["inspect"] = {"href": f"http://127.0.0.1:7891/system2_training_sample?dataset={sb['inspector_view']}",
                                "label": f"the old set ({sb.get('data_name')}) in the inspector"}
     start_s2 = _s2_tracked(cfg, start_s2, ((cfg.get("dashboard") or {}).get("start") or {}).get("s2_train"), now_running, "start")
+    _durations(start_s2)
+    for it in iters:
+        for key in ("rollout", "preprocess", "s1_train", "s2_train", "eval"):
+            _durations(it.get(key) or {})
     start = {"k": "start", "label": "start",
              "s1": {"status": "done", "ckpt": cfg["start"]["s1_ckpt"], "note": "the 270k openpi checkpoint: round 0's rollout System1"},
              "s2_train": start_s2}
@@ -608,6 +612,39 @@ PREPROCESS_HOURS = 1.9
 
 def num(v) -> str:
     return "?" if v is None else f"{int(v):,}"
+
+
+def _t(x) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(x)[:19]) if x else None
+    except ValueError:
+        return None
+
+
+def _h(hours: float) -> str:
+    return f"{hours * 60:.0f} min" if hours < 1 else f"{hours:.1f} h"
+
+
+def _durations(card: dict) -> None:
+    """``took`` (a finished block's real time: rollout/preprocess from its start to its end, a training job from
+    SageMaker's start to end) with ``took_detail``; ``queued_for`` (a submitted job not started yet: now - submitted)."""
+    if not card:
+        return
+    live = card.get("live") or {}
+    sub, start, end = _t(live.get("submitted")), _t(live.get("started")), _t(live.get("ended"))
+    if card.get("status") == "done":
+        if start and end:
+            card["took"] = _h((end - start).total_seconds() / 3600)
+            card["took_detail"] = f"trained {live.get('started')} -> {live.get('ended')}" + (
+                f"; queued {_h((start - sub).total_seconds() / 3600)} before ({live.get('submitted')})" if sub else "")
+        elif _t(card.get("started")) and _t(card.get("finished")):
+            a, b = _t(card["started"]), _t(card["finished"])
+            card["took"] = _h((b - a).total_seconds() / 3600)
+            card["took_detail"] = f"{card['started'][:16]} -> {card['finished'][:16]}"
+    elif sub and not start and card.get("status") in ("waiting", "queued"):
+        card["queued_for"] = _h((datetime.now() - sub).total_seconds() / 3600)
+        card["queued_detail"] = (f"in the queue since {live.get('submitted')} (AWS Batch {live.get('batch')}, priority "
+                                 f"{live.get('priority')} on {live.get('queue')})")
 
 
 def time_now() -> str:
