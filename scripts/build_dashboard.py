@@ -197,7 +197,7 @@ def _cw_progress(cfg, sm_job: str | None, kind: str) -> dict:
             return {}
         stream = streams[0]["logStreamName"]
         pat = "Step" if kind == "s1" else "global_step"
-        pts, last, sps, token = [], None, None, None
+        pts, acc, last, sps, token = [], [], None, None, None
         for _ in range(40):  # up to ~40 pages of matching lines
             kw = {"logGroupName": group, "logStreamNames": [stream], "filterPattern": f'"{pat}"', "limit": 10000}
             if token:
@@ -217,6 +217,9 @@ def _cw_progress(cfg, sm_job: str | None, kind: str) -> dict:
                     t = re.search(r"'train_speed\(s/it\)': '([\d.]+)'", e["message"])
                     if t:
                         sps = float(t.group(1))
+                    a = re.search(r"'token_acc': '([\d.]+)'", e["message"])
+                    if a:
+                        acc.append([step, round(float(a.group(1)), 4)])
                 pts.append([step, round(loss, 5)])
                 last = (step, loss)
             token = r.get("nextToken")
@@ -226,7 +229,10 @@ def _cw_progress(cfg, sm_job: str | None, kind: str) -> dict:
             return {}
         pts = sorted({p[0]: p for p in pts}.values())
         k = max(1, len(pts) // 200)
-        return {"step": last[0], "loss": last[1], "sec_per_step": sps, "points": pts[::k] + ([pts[-1]] if pts[-1] not in pts[::k] else [])}
+        acc = sorted({p[0]: p for p in acc}.values())
+        ka = max(1, len(acc) // 200)
+        return {"step": last[0], "loss": last[1], "sec_per_step": sps, "points": pts[::k] + ([pts[-1]] if pts[-1] not in pts[::k] else []),
+                "acc": (acc[::ka] + ([acc[-1]] if acc[-1] not in acc[::ka] else [])) if acc else []}
     except Exception as exc:  # noqa: BLE001
         return {"error": f"{type(exc).__name__}: {str(exc)[:120]}"}
 
@@ -240,7 +246,7 @@ def _s2_tracked(cfg, card: dict, job: dict | None, now_running: list, k) -> dict
     if job.get("steps"):
         card["steps"] = int(job["steps"])
     if cw.get("points"):
-        card.update(loss=cw["points"], step=cw["step"], sec_per_step=cw.get("sec_per_step"))
+        card.update(loss=cw["points"], step=cw["step"], sec_per_step=cw.get("sec_per_step"), token_acc=cw.get("acc") or [])
         if card.get("steps") and cw.get("sec_per_step"):
             card.update(_eta((card["steps"] - cw["step"]) * cw["sec_per_step"] / 3600))
     card.update(status=_live_status(live, "queued"), job=job.get("name"), live=live,

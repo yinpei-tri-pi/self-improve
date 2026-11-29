@@ -493,6 +493,12 @@ function stageCard(key, name, s, it) {
       lineChart(host, {title: "loss", xs, xlabel: "step", series, yfmt: v => v.toFixed(3)});
       if (series.length > 1) card.append(el("div", {cls: "legend"}, series.map(sr => el("span", {}, [el("span", {cls: "sw", style: `border-top-color:${sr.color}`}), sr.name]))));
     }
+    if (s.token_acc && s.token_acc.length) {   // System2: the token accuracy of the training batches
+      const host = el("div"); card.append(host);
+      const last = s.token_acc[s.token_acc.length - 1][1];
+      lineChart(host, {title: "token accuracy", value: pct(last, 1), xs: s.token_acc.map(p => p[0]), xlabel: "step",
+        series: [{name: "train", values: s.token_acc.map(p => p[1]), color: "var(--s2)"}], yfmt: v => pct(v, 0)});
+    }
     const L = s.live || {};
     if (L.batch || L.error) {
       card.append(el("h3", {text: "the submitted job (live)"}), kv([["queue / priority", L.queue ? L.queue + " / " + L.priority : null],
