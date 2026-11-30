@@ -33,6 +33,10 @@ def parse(text: str) -> dict:
         out[t] = m.group(1).strip() if m else None
     if out["decision"] is not None:
         out["decision"] = out["decision"].lower()
+    if out["judge"] and out["judge"] not in ("task_finish", "task_failed") and not out["subgoal"] and not out["milestone"]:
+        # a closing reply under the wrong judge ("The task is complete." + subgoal_complete, nothing else): System2
+        # says the task is done -> treated as task_finish (the final-milestone retry may still overrule it)
+        out["judge_raw"], out["judge"] = out["judge"], "task_finish"
     closing = out["judge"] in ("task_finish", "task_failed")
     out["ok"] = bool(out["judge"]) and (closing or bool(out["subgoal"]))
     return out
