@@ -114,7 +114,7 @@ def mock_state(exp: str) -> dict:
 
 # -- live: the real state of an experiment (S3: state.json + every stage's _plan/_status/_DONE/meta, W&B loss) ------------
 #: rounds the dashboard shows (placeholders past the configured iterations)
-SHOW_ROUNDS = 6
+SHOW_ROUNDS = 0  # only the configured rounds (the user, 2026-11-30: no empty placeholders)
 
 MAP = {"done": "done", "running": "running", "submitted": "running", "dry_run": "waiting", "failed": "failed",
        "skipped": "queued", "todo": "waiting", "pending": "queued"}
