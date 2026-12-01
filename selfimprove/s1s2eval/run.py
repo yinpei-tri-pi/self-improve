@@ -119,6 +119,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--s3", default="auto", help="upload every episode under this prefix (auto: <S3_ROOT>/<out name>; "
                                                 "none: no upload)")
     ap.add_argument("--keep-local", type=int, default=5, help="episodes per task kept on this machine after upload")
+    ap.add_argument("--unit", default="", help="TASK:EPISODE: run just this episode (the Ray driver's per-episode call)")
+    ap.add_argument("--lerobot-dir", type=Path, default=None, help="with --unit: the task's target LeRobot dir")
     args = ap.parse_args(argv)
 
     from . import episode as E  # the RoboCasa python
@@ -129,6 +131,9 @@ def main(argv: list[str] | None = None) -> int:
     units = [(t, i) for t in tasks for i in E.CE.TARGET_EVAL_EPISODES[t][:args.per_task]]
     si, sn = (int(x) for x in args.shard.split("/"))
     units = units[si::sn]
+    if args.unit:
+        task, ep = args.unit.rsplit(":", 1)
+        units = [(task, int(ep))]
     norm = None
     for cand in (args.s1_ckpt / "assets" / "robocasa_system1" / "norm_stats.json", args.s1_ckpt / "norm_stats.json"):
         if cand.exists():
@@ -150,7 +155,8 @@ def main(argv: list[str] | None = None) -> int:
         done = args.out / f"{task}__target__episode_{int(ep):06d}" / "episode.json"
         if args.resume and ((task, int(ep)) in finished or (done.exists() and "termination" in json.loads(done.read_text()))):
             continue
-        d = E.run_episode(lerobot_dir(task), ep, s1, s2, args.out, args=ce_args, norm_stats=norm, step_table=table,
+        ld = args.lerobot_dir if (args.unit and args.lerobot_dir) else lerobot_dir(task)
+        d = E.run_episode(ld, ep, s1, s2, args.out, args=ce_args, norm_stats=norm, step_table=table,
                           mode=args.mode, steer_cfg=ARMS[args.steer])
         keys = ("task_name", "episode_index", "episode_success", "termination", "n_turns", "n_env_steps", "decisions",
                 "n_rule_interventions", "seconds", "error")
