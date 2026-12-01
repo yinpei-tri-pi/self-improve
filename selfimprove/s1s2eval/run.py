@@ -8,7 +8,9 @@
 Episodes: the first ``--per-task`` of each target task's 30 evaluation episodes (openpi combined_eval's
 TARGET_EVAL_EPISODES, the 53.7% run's list), the scene reset to the recording's first state. Steering arms: ``full``
 (mandatory + general + per-task + final-milestone retry: the 53.7% arm), ``general`` (no per-task tier), ``none``.
-Results: <out>/<Task>__target__episode_NNNNNN/episode.json (+ the S2 inputs), <out>/summary.json.
+Results: <out>/<Task>__target__episode_NNNNNN/episode.json (+ the S2 inputs), <out>/index.jsonl (one line per
+episode), <out>/summary.json. Every episode is uploaded to S3 (``--s3``: <S3_ROOT>/<out name> by default); this machine
+keeps the first ``--keep-local`` (5) episodes of each task for the site, the others are deleted once uploaded.
 """
 
 from __future__ import annotations
@@ -33,6 +35,35 @@ def lerobot_dir(task: str) -> Path:
     return Path(hits[0])
 
 
+S3_ROOT = "s3://tri-ml-datasets-uw2/yinpeidai/self_improve/eval_s1s2"
+
+
+def s3_sync(src: Path, uri: str) -> bool:
+    """Upload a folder (the aws CLI: the RoboCasa python has no boto3). True when it succeeded."""
+    import subprocess
+
+    env = dict(os.environ, AWS_PROFILE=os.environ.get("AWS_PROFILE", "sagemaker"))
+    r = subprocess.run(["aws", "s3", "sync", str(src), uri, "--only-show-errors"], env=env, capture_output=True, text=True)
+    return r.returncode == 0
+
+
+def prune_local(out: Path, keep: int) -> int:
+    """Keep the first ``keep`` episodes of each task on this machine (for the site); delete the others, but only
+    those marked uploaded (``.uploaded``). Returns how many were deleted."""
+    import shutil
+
+    by: dict[str, list[Path]] = {}
+    for d in sorted(out.glob("*__target__episode_*")):
+        by.setdefault(d.name.split("__target__")[0], []).append(d)
+    n = 0
+    for dirs in by.values():
+        for d in sorted(dirs, key=lambda x: int(x.name.rsplit("_", 1)[1]))[keep:]:
+            if (d / ".uploaded").exists():
+                shutil.rmtree(d, ignore_errors=True)
+                n += 1
+    return n
+
+
 def summarize(out: Path) -> dict:
     """Success overall and per task set (HexaShell's target sets), episode-weighted."""
     import sys
@@ -44,7 +75,18 @@ def summarize(out: Path) -> dict:
         sets = {t: s for s, ts in P.TASKS.items() for t, _ in ts}  # {set: ((task, horizon), ...)}
     except Exception:  # noqa: BLE001
         sets = {}
-    docs = [json.loads(p.read_text()) for p in sorted(out.glob("*__target__episode_*/episode.json"))]
+    # every episode, also those no longer kept on this machine (index.jsonl: one line per finished episode)
+    seen = {}
+    idx = out / "index.jsonl"
+    if idx.exists():
+        for line in idx.read_text().splitlines():
+            if line.strip():
+                r = json.loads(line)
+                seen[(r["task_name"], r["episode_index"])] = r
+    for p in sorted(out.glob("*__target__episode_*/episode.json")):
+        d = json.loads(p.read_text())
+        seen[(d["task_name"], d["episode_index"])] = d
+    docs = list(seen.values())
     docs = [d for d in docs if "termination" in d or d.get("error")]
     by_set: dict = {}
     for d in docs:
@@ -74,6 +116,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--mode", choices=("s1s2", "s1s2h"), default="s1s2")
     ap.add_argument("--shard", default="0/1", help="i/n: this process runs every n-th episode from the i-th")
     ap.add_argument("--resume", action="store_true", help="skip episodes with a finished episode.json")
+    ap.add_argument("--s3", default="auto", help="upload every episode under this prefix (auto: <S3_ROOT>/<out name>; "
+                                                "none: no upload)")
+    ap.add_argument("--keep-local", type=int, default=5, help="episodes per task kept on this machine after upload")
     args = ap.parse_args(argv)
 
     from . import episode as E  # the RoboCasa python
@@ -96,16 +141,38 @@ def main(argv: list[str] | None = None) -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "run.json").write_text(json.dumps({**{k: str(v) for k, v in vars(args).items()}, "units": units,
                                                    "steer_cfg": ARMS[args.steer], "started": time.strftime("%F %T")}, indent=1))
+    s3_uri = None if args.s3 == "none" else (f"{S3_ROOT}/{args.out.name}" if args.s3 == "auto" else args.s3.rstrip("/"))
+    finished = set()
+    if (args.out / "index.jsonl").exists():
+        finished = {(r["task_name"], r["episode_index"]) for r in map(json.loads, (args.out / "index.jsonl").read_text().splitlines())
+                    if r.get("termination") and not r.get("error")}
     for n, (task, ep) in enumerate(units, 1):
         done = args.out / f"{task}__target__episode_{int(ep):06d}" / "episode.json"
-        if args.resume and done.exists() and "termination" in json.loads(done.read_text()):
+        if args.resume and ((task, int(ep)) in finished or (done.exists() and "termination" in json.loads(done.read_text()))):
             continue
         d = E.run_episode(lerobot_dir(task), ep, s1, s2, args.out, args=ce_args, norm_stats=norm, step_table=table,
                           mode=args.mode, steer_cfg=ARMS[args.steer])
+        keys = ("task_name", "episode_index", "episode_success", "termination", "n_turns", "n_env_steps", "decisions",
+                "n_rule_interventions", "seconds", "error")
+        with open(args.out / "index.jsonl", "a") as fh:
+            fh.write(json.dumps({k: d.get(k) for k in keys}) + "\n")
+        if s3_uri:
+            ep_dir = done.parent
+            if s3_sync(ep_dir, f"{s3_uri}/{ep_dir.name}"):
+                (ep_dir / ".uploaded").touch()
         print(f"[{n}/{len(units)}] {task} ep{ep}: success={d.get('episode_success')} term={d.get('termination')} "
               f"turns={d.get('n_turns')} rules={d.get('n_rule_interventions')} {d.get('seconds')}s"
               + (f" ERROR {d['error']}" if d.get("error") else ""), flush=True)
-    print(json.dumps(summarize(args.out)), flush=True)
+    res = summarize(args.out)
+    if s3_uri:
+        for f in ("summary.json", "run.json", "index.jsonl"):
+            if (args.out / f).exists():
+                import subprocess
+
+                subprocess.run(["aws", "s3", "cp", str(args.out / f), f"{s3_uri}/{f}", "--only-show-errors"],
+                               env=dict(os.environ, AWS_PROFILE=os.environ.get("AWS_PROFILE", "sagemaker")))
+        print(f"pruned {prune_local(args.out, args.keep_local)} local episodes (kept {args.keep_local} per task; all on {s3_uri})")
+    print(json.dumps(res), flush=True)
     return 0
 
 
