@@ -148,6 +148,45 @@ ALL_QUEUES = ["fss-vla-p5-48xlarge-us-west-2", "fss-vla-spot-p5-48xlarge-us-west
 _TERMINAL = ("SUCCEEDED", "FAILED")
 
 
+EVAL_ROOT = "s3://tri-ml-datasets-uw2/yinpeidai/self_improve/eval_s1s2"
+
+
+def _heldout(cfg, ref: str | None, label: str) -> dict:
+    """A held-out eval run of selfimprove.s1s2eval (``<run>/<arm>`` under EVAL_ROOT): status, success, per set, the
+    S1 / S2 it used, and System2's decisions (the share it gave System1, counted once when the run is done)."""
+    from selfimprove import s3
+
+    card = {"status": "queued", "label": label}
+    if not ref:
+        return card
+    prefix = f"{EVAL_ROOT}/{ref}"
+    meta = s3.read_json(f"{prefix}/run.json", default=None) or {}
+    done = s3.read_json(f"{prefix}/_DONE", default=None)
+    live = done or s3.read_json(f"{prefix}/_status.json", default=None) or {}
+    card.update(run=ref, uri=f"{prefix}/", s1_ckpt=meta.get("s1_ckpt"), s2_ckpt=meta.get("s2_ckpt"),
+                steer=meta.get("steer"), units=meta.get("units") or live.get("units"),
+                episodes=live.get("episodes"), success=live.get("overall"),
+                by_set={k: live[k] for k in ("atomic_seen", "composite_seen", "composite_unseen") if live.get(k) is not None},
+                started=meta.get("started"), finished=(done or {}).get("finished"))
+    card["status"] = "done" if done else ("running" if live else ("waiting" if meta else "queued"))
+    if done:
+        reg = _registry(cfg).get(f"heldout:{ref}") or {}
+        if "decisions" not in reg:
+            dec = {"model": 0, "expert": 0}
+            for uri, _ in s3.iter_keys(prefix + "/"):
+                if uri.endswith("/episode.json"):
+                    d = (s3.read_json(uri, default={}) or {}).get("decisions") or {}
+                    for k2 in dec:
+                        dec[k2] += int(d.get(k2) or 0)
+            _registry_put(cfg, f"heldout:{ref}", decisions=dec)
+            reg = {"decisions": dec}
+        dec = reg["decisions"]
+        if sum(dec.values()):
+            card["decisions"] = dec
+            card["s1_decided"] = round(dec["model"] / sum(dec.values()), 4)
+    return card
+
+
 def _registry_path(cfg) -> Path:
     return Path(cfg.work_dir) / "jobs.json"
 
@@ -350,12 +389,14 @@ def live_state(config: str) -> dict:
     n_target = sum(sets.get(t) in ("atomic_seen", "composite_seen") for t in tasks)
     t = cfg["train"]
     iters, trends = [], {"iterations": [], "rollout_success": [], "s1_step_share": [], "eval_success": [],
+                         "eval_s1s2h_success": [], "s1_decided_s1s2": [], "s1_decided_s1s2h": [],
                          "api_cost_usd": []}
     now_running = []
     for k in range(max(cfg.iterations, SHOW_ROUNDS)):
         if k >= cfg.iterations:  # a placeholder: rounds beyond the configured ones (raise iterations to run them)
             iters.append({"k": k, "label": f"round {k} (not configured)", "placeholder": True,
-                          **{st: {"status": "queued"} for st in ("rollout", "preprocess", "s1_train", "s2_train", "eval")}})
+                          **{st: {"status": "queued"} for st in ("rollout", "preprocess", "s1_train", "s2_train",
+                                                                  "eval_s1s2", "eval_s1s2h")}})
             for key in trends:
                 trends[key].append(f"round {k}" if key == "iterations" else None)
             continue
@@ -503,20 +544,26 @@ def live_state(config: str) -> dict:
                                  f"({num(s2_rec.get('samples'))} samples x {s2_rec.get('epochs')} epochs / "
                                  f"({s2_rec.get('new_fraction')} x 192) = {num(s2_rec.get('steps'))} steps)")
         s2_train = _s2_tracked(cfg, s2_train, s2_job, now_running, k)
-        ev = {"status": MAP.get(ev_s.get("status", "pending"), "queued") if cfg["eval"].get("enabled", True) else "queued",
-              "pair": f"System1 round {k} + System2", "split": "target (held out)", "uri": f"{cfg.eval_uri(k)}/",
-              "success": (ev_s.get("summary") or {}).get("overall")}
+        ho = (cfg.get("dashboard") or {}).get("heldout") or {}
+        ev = _heldout(cfg, (ho.get("s1s2") or {}).get(k), f"System1 round {k} + System2 round {k}")
+        evh = _heldout(cfg, (ho.get("s1s2h") or {}).get(k), f"System1 round {k} + System2 round {k} + Astra takeovers")
+        for key2, card in (("eval_s1s2", ev), ("eval_s1s2h", evh)):
+            if card["status"] == "running" and card.get("units"):
+                now_running.append({"k": k, "stage": key2, "progress": (card.get("episodes") or 0) / card["units"], "eta": ""})
         extra = ((cfg.get("dashboard") or {}).get("links") or {}).get(k) or ((cfg.get("dashboard") or {}).get("links") or {}).get(str(k)) or {}
         for stage, d in (("rollout", rollout), ("preprocess", pre), ("s1_train", s1_train)):
             if extra.get(stage):
                 d["extra_links"] = extra[stage]
         label = f"round {k}" + (" (recorded starts)" if eps and not pert else "")
         iters.append({"k": k, "label": label, "rollout": rollout, "preprocess": pre, "s1_train": s1_train,
-                      "s2_train": s2_train, "eval": ev})
+                      "s2_train": s2_train, "eval_s1s2": ev, "eval_s1s2h": evh})
         trends["iterations"].append(f"round {k}")
         trends["rollout_success"].append(prog.get("success_rate"))
         trends["s1_step_share"].append(prog.get("s1_step_share"))
-        trends["eval_success"].append(ev["success"])
+        trends["eval_success"].append(ev.get("success"))
+        trends["eval_s1s2h_success"].append(evh.get("success"))
+        trends["s1_decided_s1s2"].append(ev.get("s1_decided"))
+        trends["s1_decided_s1s2h"].append(evh.get("s1_decided"))
         trends["api_cost_usd"].append(prog.get("api_cost_usd"))
     sb = (cfg.get("s2") or {}).get("base") or {}
     start_s2 = {"status": "queued", "model": "Qwen3-VL-4B, full fine-tune", "from_ckpt": "the original Qwen3-VL-4B-Instruct",
@@ -532,11 +579,18 @@ def live_state(config: str) -> dict:
     start_s2 = _s2_tracked(cfg, start_s2, ((cfg.get("dashboard") or {}).get("start") or {}).get("s2_train"), now_running, "start")
     _durations(start_s2)
     for it in iters:
-        for key in ("rollout", "preprocess", "s1_train", "s2_train", "eval"):
+        for key in ("rollout", "preprocess", "s1_train", "s2_train", "eval_s1s2", "eval_s1s2h"):
             _durations(it.get(key) or {})
+    ho = (cfg.get("dashboard") or {}).get("heldout") or {}
+    start_eval = _heldout(cfg, (ho.get("s1s2") or {}).get("start"), "System1 270k + the System2 base")
+    if start_eval["status"] == "running" and start_eval.get("units"):
+        now_running.append({"k": "start", "stage": "eval_s1s2",
+                            "progress": (start_eval.get("episodes") or 0) / start_eval["units"], "eta": ""})
+    refs = [{**_heldout(cfg, x.get("run"), x.get("label") or x.get("run")), "label": x.get("label") or x.get("run")}
+            for x in (ho.get("reference") or [])]
     start = {"k": "start", "label": "start",
              "s1": {"status": "done", "ckpt": cfg["start"]["s1_ckpt"], "note": "the 270k openpi checkpoint: round 0's rollout System1"},
-             "s2_train": start_s2}
+             "s2_train": start_s2, "eval_s1s2": start_eval}
     nxt = next((f"{it['label']}: {s}" for it in iters for s in ("rollout", "preprocess", "s1_train")
                 if it[s]["status"] in ("waiting", "queued")), "all rounds done")
     base = cfg["eval"].get("baseline") or {}
@@ -564,7 +618,8 @@ def live_state(config: str) -> dict:
             "baseline": {"label": base.get("label", "start: System1 270k + System2 (0804), language steering"), "success": base.get("overall"),
                          "by_set": {a: base[a] for a in ("atomic_seen", "composite_seen", "composite_unseen") if a in base},
                          "note": base.get("note", "the earlier target-split run, 1,500 episodes")},
-            "trends": trends, "iterations": iters, "start": start, "generated": time_now(), "s3": s3_layout(cfg),
+            "trends": trends, "iterations": iters, "start": start, "heldout_reference": refs,
+            "generated": time_now(), "s3": s3_layout(cfg),
             "reference": (cfg.get("dashboard") or {}).get("reference") or []}
 
 

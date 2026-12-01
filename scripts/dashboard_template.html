@@ -155,8 +155,10 @@ const STAGES = [
   ["preprocess", "Preprocess", "S1 and S2 training shards"],
   ["s1_train", "System1 training", "continue-train"],
   ["s2_train", "System2 training", "optional, for eval"],
-  ["eval", "Held-out eval", "System1 k + System2 k"],
+  ["eval_s1s2", "Held-out S1 + S2", "System1 k + System2 k"],
+  ["eval_s1s2h", "Held-out S1 + S2 + Harness", "+ Astra takeovers"],
 ];
+const EVALS = ["eval_s1s2", "eval_s1s2h"];
 const STATUS = {done: ["✓", "done"], running: ["●", "running"], waiting: ["⏸", "waiting"],
                 queued: ["○", "queued"], failed: ["✕", "failed"]};
 let S = STATE0, SEL = null;
@@ -185,7 +187,7 @@ function progressOf(stage, s) {
   if (!s) return null;
   if (stage === "rollout" && s.planned) return s.status === "done" ? 1 : (s.episodes || 0) / s.planned;
   if ((stage === "s1_train" || stage === "s2_train") && s.steps) return s.status === "done" ? 1 : (s.step || 0) / s.steps;
-  if (stage === "eval" && s.episodes) return s.status === "done" ? 1 : (s.done || 0) / s.episodes;
+  if (EVALS.includes(stage) && s.units) return s.status === "done" ? 1 : (s.episodes || 0) / s.units;
   return s.status === "done" ? 1 : null;
 }
 function keyLine(stage, s, k) {
@@ -195,7 +197,8 @@ function keyLine(stage, s, k) {
     : st === "running" ? `${num(s.episodes)}/${num(s.planned)} eps` : st === "waiting" ? `waits for System1 of round ${k - 1}` : `${num(s.planned)} eps planned`;
   if (stage === "preprocess") return st === "done" ? `S1 ${(s.s1.samples / 1e3).toFixed(0)}k · S2 ${(s.s2.rows / 1e3).toFixed(1)}k samples` : "after the rollout";
   if (stage === "s1_train" || stage === "s2_train") return st === "running" || st === "done" ? `${num(s.step)}/${num(s.steps)} steps` : s.steps ? `${num(s.steps)} steps` : "";
-  if (stage === "eval") return st === "done" ? `${pct(s.success)} held out` : st === "running" ? `${num(s.done)}/${num(s.episodes)} eps` : "needs System1 k + System2 k";
+  if (EVALS.includes(stage)) return st === "done" ? `${pct(s.success)} · S1 decided ${pct(s.s1_decided, 0)}`
+    : st === "running" ? `${num(s.episodes)}/${num(s.units)} eps · ${pct(s.success)}` : "needs System1 k + System2 k";
   return "";
 }
 
@@ -203,7 +206,9 @@ function keyLine(stage, s, k) {
 function renderNow() {
   const box = document.getElementById("now"); box.replaceChildren();
   for (const r of S.now.running || []) {
-    const it = r.k === "start" ? S.start : S.iterations.find(x => x.k === r.k), name = r.k === "start" ? [r.stage, "System2 base training"] : STAGES.find(x => x[0] === r.stage);
+    const it = r.k === "start" ? S.start : S.iterations.find(x => x.k === r.k);
+    const name = r.k === "start" ? [r.stage, r.stage === "eval_s1s2" ? "Held-out S1 + S2 (start)" : "System2 base training"]
+      : STAGES.find(x => x[0] === r.stage);
     const s = it[r.stage];
     box.append(el("div", {cls: "item"}, [
       el("div", {}, [badge("running"), el("span", {cls: "note", text: `  ${it.label}`})]),
@@ -278,9 +283,11 @@ function renderPipe() {
     const [ex, ey] = center(k, 1, "right"), [fx, fy] = center(k, 3, "right");
     edge(`M${ex},${ey} C${ex + 34},${ey} ${fx + 34},${fy} ${fx + 2},${fy}`, status(k, "s2_train"), status(k, "preprocess"), true);
     const [gx, gy] = center(k, 2, "left"), [hx, hy] = center(k, 4, "left");
-    edge(`M${gx},${gy} C${gx - 30},${gy} ${hx - 30},${hy} ${hx - 2},${hy}`, status(k, "eval"), status(k, "s1_train"));
+    edge(`M${gx},${gy} C${gx - 30},${gy} ${hx - 30},${hy} ${hx - 2},${hy}`, status(k, "eval_s1s2"), status(k, "s1_train"));
     const [ix, iy] = center(k, 3, "bottom"), [jx, jy] = center(k, 4, "top");
-    edge(`M${ix},${iy} L${jx},${jy - 2}`, status(k, "eval"), status(k, "s2_train"));
+    edge(`M${ix},${iy} L${jx},${jy - 2}`, status(k, "eval_s1s2"), status(k, "s2_train"));
+    const [ux, uy] = center(k, 4, "bottom"), [vx, vy] = center(k, 5, "top");  // the same pair, plus Astra
+    edge(`M${ux},${uy} L${vx},${vy - 2}`, status(k, "eval_s1s2h"), status(k, "eval_s1s2"), true);
     if (k + 1 < its.length) {   // System1 k -> the next round's rollout: the loop
       const [px, py] = center(k, 2, "right"), [qx, qy] = center(k + 1, 0, "left");
       edge(`M${px},${py} C${px + 60},${py} ${qx - 60},${qy} ${qx - 2},${qy}`, status(k + 1, "rollout"), status(k, "s1_train"));
@@ -297,21 +304,25 @@ function renderPipe() {
     edge(`M${px},${py} C${px + 50},${py} ${qx - 50},${qy} ${qx - 2},${qy}`, status(0, "rollout"), "done");
     const [rx, ry] = center("start", 3, "right"), [tx, ty] = center(0, 3, "left");
     edge(`M${rx},${ry} L${tx - 2},${ty}`, status(0, "s2_train"), (ST.s2_train || {}).status || "queued", true); }
-  for (const [i, key, name, s0] of [[2, "s1", "System1 start", ST.s1], [3, "s2_train", "System2 base", ST.s2_train]]) {
+  { const [ax, ay] = center("start", 3, "bottom"), [bx, by] = center("start", 4, "top");
+    edge(`M${ax},${ay} L${bx},${by - 2}`, (ST.eval_s1s2 || {}).status || "queued", (ST.s2_train || {}).status || "queued"); }
+  for (const [i, key, name, s0] of [[2, "s1", "System1 start", ST.s1], [3, "s2_train", "System2 base", ST.s2_train],
+                                    [4, "eval_s1s2", "Held-out S1 + S2", ST.eval_s1s2]]) {
     const s = s0 || {status: "queued"}, p = pos("start", i), st = s.status || "queued", [ic, lab] = STATUS[st] || ["?", st];
     const node = svg("g", {class: "node " + st, tabindex: 0, role: "button", "aria-label": `start ${name}: ${lab}`});
     node.append(svg("title", {text: `start · ${name}: ${lab}`}));
     node.append(svg("rect", {class: "box", x: p.x, y: p.y, width: bw, height: bh, rx: 8}));
     node.append(svg("text", {class: "t", x: p.x + 10, y: p.y + 19, text: `${ic}  ${name}`}));
     cornerTime(node, s, st, p);
-    const kl = key === "s1" ? "270k checkpoint" : keyLine("s2_train", s, 0) || "old set, 2 epochs";
+    const kl = key === "s1" ? "270k checkpoint" : key === "eval_s1s2" ? keyLine("eval_s1s2", s, 0)
+      : keyLine("s2_train", s, 0) || "old set, 2 epochs";
     node.append(svg("text", {class: "k", x: p.x + 10, y: p.y + 37, text: lab + " · " + kl}));
-    const pr = key === "s1" ? null : progressOf("s2_train", s);
+    const pr = key === "s1" ? null : progressOf(key, s);
     if (st === "running" && pr != null) {
       node.append(svg("rect", {class: "prog-bg", x: p.x + 10, y: p.y + 46, width: bw - 20, height: 5, rx: 2.5}));
       node.append(svg("rect", {class: "prog", x: p.x + 10, y: p.y + 46, width: (bw - 20) * pr, height: 5, rx: 2.5}));
     }
-    const go = () => { SEL = "start"; renderAll(key === "s1" ? "s1start" : "s2_train"); };
+    const go = () => { SEL = "start"; renderAll(key === "s1" ? "s1start" : key); };
     node.addEventListener("click", go); node.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } });
     g.append(node);
   }
@@ -418,12 +429,26 @@ function renderTrends() {
     series: [{name: "success", values: t.rollout_success, color: "var(--s1)"}], yfmt: v => pct(v, 0), ymin: 0.8, ymax: 1});
   lineChart(host, {title: "System1's share of the steps", value: pct(last(t.s1_step_share)), xs: t.iterations, categorical: true,
     series: [{name: "System1 share", values: t.s1_step_share, color: "var(--s1)"}], yfmt: v => pct(v, 0), ymin: 0.6, ymax: 1});
-  lineChart(host, {title: "Held-out eval (System1 k + System2 k)", value: pct(last(t.eval_success)), xs: t.iterations, categorical: true,
-    series: [{name: "target split", values: t.eval_success, color: "var(--s1)"}], yfmt: v => pct(v, 0), ymin: 0.3, ymax: 0.9,
-    ref: {value: S.baseline.success, label: "start " + pct(S.baseline.success, 1)}});
+  const st0 = (S.start || {}).eval_s1s2 || {};
+  const hx = ["start"].concat(t.iterations);
+  const refOld = (S.heldout_reference || []).find(r => (r.run || "").includes("old")) || {};
+  lineChart(host, {title: "Held-out eval (the target split)", value: pct(last([st0.success].concat(t.eval_success))), xs: hx,
+    categorical: true, series: [{name: "S1 + S2", values: [st0.success].concat(t.eval_success), color: "var(--s1)"},
+                                {name: "S1 + S2 + Harness", values: [null].concat(t.eval_s1s2h_success), color: "var(--s2)"}],
+    yfmt: v => pct(v, 0), ymin: 0.3, ymax: 1,
+    ref: refOld.success != null ? {value: refOld.success, label: "old S1+S2 " + pct(refOld.success, 1)}
+                                : {value: S.baseline.success, label: "53.7% run " + pct(S.baseline.success, 1)}});
+  lineChart(host, {title: "System1 decided (System2's 'model' share, held out)",
+    value: pct(last([st0.s1_decided].concat(t.s1_decided_s1s2))), xs: hx, categorical: true,
+    series: [{name: "S1 + S2", values: [st0.s1_decided].concat(t.s1_decided_s1s2), color: "var(--s1)"},
+             {name: "S1 + S2 + Harness", values: [null].concat(t.s1_decided_s1s2h), color: "var(--s2)"}],
+    yfmt: v => pct(v, 0), ymin: 0, ymax: 1});
   const cost = t.api_cost_usd || [];
-  const rows = t.iterations.map((x, i) => [x, pct(t.rollout_success[i]), pct(t.s1_step_share[i]), pct(t.eval_success[i]), cost[i] == null ? "–" : "$" + num(Math.round(cost[i]))]);
-  document.getElementById("trend-table").replaceChildren(table(["", "rollout success", "System1 share", "held-out eval", "API cost"], rows));
+  const rows = [["start", "–", "–", pct(st0.success), "–", pct(st0.s1_decided), "–"]].concat(t.iterations.map((x, i) => [x,
+    pct(t.rollout_success[i]), pct(t.s1_step_share[i]), pct(t.eval_success[i]), pct(t.eval_s1s2h_success[i]),
+    pct(t.s1_decided_s1s2[i]), cost[i] == null ? "–" : "$" + num(Math.round(cost[i]))]));
+  document.getElementById("trend-table").replaceChildren(table(["", "rollout success", "System1 share (rollout)",
+    "held-out S1+S2", "held-out S1+S2+Harness", "System1 decided (S1+S2)", "rollout API cost"], rows));
 }
 function table(head, rows) {
   return el("table", {cls: "tbl"}, [el("thead", {}, [el("tr", {}, head.map(h => el("th", {text: h})))]),
@@ -510,19 +535,22 @@ function stageCard(key, name, s, it) {
     }
     if (s.inspect) card.append(el("div", {cls: "note"}, [el("a", {href: s.inspect.href, target: "_blank", text: s.inspect.label + " →"})]));
     for (const c of s.ckpts || []) card.append(kv([["checkpoint " + num(c.step), c.uri, true]]));
-  } else if (key === "eval") {
-    card.append(kv([["pair", s.pair], ["split", s.split], ["episodes", s.done != null ? `${num(s.done)} / ${num(s.episodes)}` : num(s.episodes)],
-      ["success", s.success != null ? pct(s.success) : null], ["results", s.uri, true]]));
-    const sets = s.by_set || null, base = S.baseline.by_set || {};
-    const show = sets || base;
-    if (show) {
-      card.append(el("div", {cls: "note", text: sets ? "by task set (the tick: the start)" : "the start, by task set (this round's bars appear when it is done)"}));
-      for (const [name, v] of Object.entries(show)) {
-        const val = sets ? v : null, b = base[name];
+  } else if (EVALS.includes(key)) {
+    const startSets = ((S.start || {}).eval_s1s2 || {}).by_set || {};
+    card.append(kv([["pair", s.label], ["run", s.run], ["System1", s.s1_ckpt, true], ["System2", s.s2_ckpt, true],
+      ["steering", s.steer], ["episodes", s.units ? `${num(s.episodes)} / ${num(s.units)}` : null],
+      ["success", s.success != null ? pct(s.success) : null],
+      ["System2's decisions", s.decisions ? `model ${num(s.decisions.model)} · expert ${num(s.decisions.expert)} (System1 decided ${pct(s.s1_decided, 1)})` : null],
+      ["started / finished", s.started ? `${s.started} → ${s.finished || "…"}` : null], ["results (S3)", s.uri, true]]));
+    const sets = s.by_set && Object.keys(s.by_set).length ? s.by_set : null;
+    if (sets) {
+      card.append(el("div", {cls: "note", text: "by task set (the tick: the start, S1 270k + the S2 base)"}));
+      for (const [name, v] of Object.entries(sets)) {
+        const b0 = startSets[name];
         card.append(el("div", {cls: "hbar"}, [el("span", {cls: "lab", text: name}),
-          el("span", {cls: "track"}, [val != null ? el("span", {cls: "fill", style: `width:${100 * val}%;display:block`}) : null,
-            b != null ? el("span", {cls: "base", style: `left:${100 * b}%`, title: "start " + pct(b)}) : null]),
-          el("span", {cls: "num", text: val != null ? pct(val, 0) : "start " + pct(b, 0)})]));
+          el("span", {cls: "track"}, [el("span", {cls: "fill", style: `width:${100 * v}%;display:block`}),
+            b0 != null ? el("span", {cls: "base", style: `left:${100 * b0}%`, title: "start " + pct(b0)}) : null]),
+          el("span", {cls: "num", text: pct(v, 0)})]));
       }
     }
   }
@@ -537,7 +565,9 @@ function renderDetail(focus) {
   if (SEL === "start" && S.start) {
     const c1 = el("div", {cls: "stage", id: "stage-s1start"}, [el("div", {cls: "hd"}, [el("b", {text: "System1 start"}), badge("done")]),
       kv([["checkpoint", S.start.s1.ckpt, true], ["note", S.start.s1.note]])]);
-    box.append(c1, stageCard("s2_train", "System2 base training", S.start.s2_train, S.start));
+    box.append(c1, stageCard("s2_train", "System2 base training", S.start.s2_train, S.start),
+               stageCard("eval_s1s2", "Held-out S1 + S2 (the start)", S.start.eval_s1s2, S.start));
+    for (const r of S.heldout_reference || []) box.append(stageCard("eval_s1s2", "Reference: " + r.label, r, S.start));
   } else {
     const it = S.iterations.find(x => x.k === SEL) || S.iterations[0];
     for (const [key, name] of STAGES) box.append(stageCard(key, name, it[key], it));
