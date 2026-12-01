@@ -59,6 +59,10 @@ class S1S2Node(TG.EvalNode):
             return {**res, "status": "failed", "error": res.get("error", "no episode.json"),
                     "seconds": round(time.time() - t0, 1)}
         doc = json.loads(doc_path.read_text())
+        if doc.get("error"):  # the job log shows why (the node's scratch goes with the node)
+            res["error"] = str(doc.get("error"))[:500]
+            res["traceback"] = str(doc.get("traceback") or "")[-1500:]
+            print(f"{flat}: {res['error']}\n{res['traceback']}", flush=True)
         res.update(status="error" if doc.get("error") else "ok", success=bool(doc.get("episode_success")),
                    termination=doc.get("termination"), turns=doc.get("n_turns"), seconds=doc.get("seconds"),
                    rule_interventions=doc.get("n_rule_interventions"), decisions=doc.get("decisions"))
@@ -123,6 +127,8 @@ def run(cfg: Config, *, arm: str, s1_ckpt: str, s2_ckpt: str, run_name: str, nod
 
         def on_result(u, res):
             results.append(res)
+            if res.get("error"):
+                print(f"{flat(u)} {res.get('status')}: {res.get('error')}\n{res.get('traceback', '')}", flush=True)
 
         def on_status(inflight, ready):
             s = TG.summarize(results, groups)
