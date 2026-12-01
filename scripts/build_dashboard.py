@@ -715,8 +715,16 @@ def main() -> int:
     if not args.mock and not args.config:
         ap.error("--config CONFIG (live) or --mock")
     while True:
-        state = mock_state(args.exp) if args.mock else live_state(args.config)
-        write(state, args.out)
+        try:
+            state = mock_state(args.exp) if args.mock else live_state(args.config)
+            write(state, args.out)
+        except Exception as exc:  # noqa: BLE001 - e.g. an expired AWS login: keep the last page, try again next time
+            if not args.every:
+                raise
+            import traceback
+
+            print(f"refresh failed ({type(exc).__name__}: {str(exc)[:200]}); the last page stays, next try in "
+                  f"{args.every} s\n{traceback.format_exc()[-1500:]}", flush=True)
         if not args.every:
             return 0
         import time

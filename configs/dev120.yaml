@@ -35,10 +35,10 @@ train:
   steps: 25000
   save_interval: 25000
   warmup_steps: 2000
-  # (the user, 2026-11-28) the VLA SPOT queue (the reserved queue was full: 31 h waits at 150); priority 400 (the user, 2026-11-30), 1 day
-  # (S1 trains in ~14-15 h); a spot interruption just starts the job over (no resume for multi-node), up to 5 times
-  queue_full_name: fss-vla-spot-p5-48xlarge-us-west-2
-  queue_priority: 400
+  # (the user, 2026-12-01) back to the reserved VLA queue at priority 200 (the spot queue is full); before: spot at
+  # 400 (2026-11-30), spot at 150 (11-28), reserved at 150 (31 h waits). 1 day; a failed job starts over, up to 5 times
+  queue_full_name: fss-vla-p5-48xlarge-us-west-2
+  queue_priority: 200
   max_run_days: 1
   max_retries: 5
 cluster:
@@ -82,8 +82,8 @@ s2:
     learning_rate: 5.0e-6
     vit_lr: 1.0e-6
     aligner_lr: 5.0e-6
-    queue_full_name: fss-vla-spot-p5-48xlarge-us-west-2   # (the user, 2026-11-28) spot, 1 day; priority 400 (2026-11-30)
-    queue_priority: 400
+    queue_full_name: fss-vla-p5-48xlarge-us-west-2   # (the user, 2026-12-01) reserved VLA at 200 (spot full)
+    queue_priority: 200
     max_retries: 5                      # an interrupted or failed round S2 starts over (final checkpoint only: no resume)
     image_tag: "20261126-si-mixed-v2"   # the base's image (mixed mode: the 'base' channel at 1 - new_fraction)
     max_run_days: 1
