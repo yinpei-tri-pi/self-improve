@@ -141,7 +141,9 @@ def main(argv: list[str] | None = None) -> int:
             norm = raw.get("norm_stats", raw)
             break
     s1 = E.CE._wcp.WebsocketClientPolicy(host=args.s1_host, port=args.s1_port)
-    s2 = E.S2C.Sys2Client(args.s2_host, args.s2_port, args.s2_model, max_tokens=1024, inline_media=True)
+    from .client import DecisionClient  # Sys2Client's request + logprobs (p_expert at <decision>)
+
+    s2 = DecisionClient(args.s2_host, args.s2_port, args.s2_model, max_tokens=1024, inline_media=True)
     table = ST.load()
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "run.json").write_text(json.dumps({**{k: str(v) for k, v in vars(args).items()}, "units": units,

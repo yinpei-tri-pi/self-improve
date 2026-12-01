@@ -104,7 +104,7 @@ def run_episode(lerobot_dir: Path, ep_index: int, s1_client, s2_client, out_dir:
             t = time.time()
             r = s2_client.chat(system, user, **media)
             return parse(r["text"]), {"user": user, "raw": r["text"], "s2_s": round(time.time() - t, 2),
-                                      "usage": r.get("usage")}
+                                      "usage": r.get("usage"), "p_expert": r.get("p_expert")}
 
         system, user = conv.first_prompt()
         doc["s2_system_prompt"] = system
