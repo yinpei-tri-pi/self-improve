@@ -25,10 +25,17 @@ def decision_probability(logprobs: list[dict]) -> float | None:
             nxt = logprobs[i + 1] if i + 1 < len(logprobs) else None
             if not nxt:
                 return None
-            alts = {a.get("token", "").strip().lower(): a.get("logprob") for a in (nxt.get("top_logprobs") or [])}
-            alts.setdefault(nxt.get("token", "").strip().lower(), nxt.get("logprob"))
-            pe = math.exp(alts["expert"]) if alts.get("expert") is not None else 0.0
-            pm = math.exp(alts["model"]) if alts.get("model") is not None else 0.0
+            # every variant of a word counts ('model', ' model', 'Model'): their probabilities add up
+            seen: dict[str, float] = {}
+            for a in (nxt.get("top_logprobs") or []) + [{"token": nxt.get("token", ""), "logprob": nxt.get("logprob")}]:
+                if a.get("logprob") is not None:
+                    seen.setdefault(a.get("token", ""), float(a["logprob"]))  # one per exact token
+            prob = {"expert": 0.0, "model": 0.0}
+            for tok, lp in seen.items():
+                w = tok.strip().lower()
+                if w in prob:
+                    prob[w] += math.exp(lp)
+            pe, pm = prob["expert"], prob["model"]
             return round(pe / (pe + pm), 4) if pe + pm > 0 else None
     return None
 
