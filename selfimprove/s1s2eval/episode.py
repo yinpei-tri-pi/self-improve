@@ -58,16 +58,11 @@ def _write_json(path: Path, obj) -> None:
 
 
 def _write_clip(frames: list[np.ndarray], path: Path) -> int:
-    """The segment's clip as System2 trains on it: 256x768 tiles, training's frame choice, 4 fps h264."""
-    import subprocess
-
+    """The segment's clip as System2 trains on it: 256x768 tiles, training's frame choice, 4 fps h264 (openpi's
+    sys2_client.write_clip: imageio's bundled ffmpeg, the nodes have no ffmpeg binary; x264, crf 26, yuv420p)."""
     idx = clip_frame_indices(len(frames))
     tiles = [CE._model_tile(frames[i]) for i in idx]
-    h, w = tiles[0].shape[:2]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", "4",
-           "-i", "-", "-an", "-vcodec", "libx264", "-crf", "26", "-pix_fmt", "yuv420p", str(path)]
-    subprocess.run(cmd, input=b"".join(np.ascontiguousarray(t, np.uint8).tobytes() for t in tiles), check=True)
+    S2C.write_clip(tiles, path)
     return len(tiles)
 
 
