@@ -52,25 +52,24 @@ select, input { font: inherit; padding: 2px 6px; background: var(--surface); col
 <main>
   <div class="card">
     <div class="filters">
-      <label>task <select id="ftask"></select></label>
-      <label>episode <select id="fep"></select></label>
-      <span style="width:14px"></span>
-      <label>left <select id="fleft"></select></label>
-      <button type="button" id="swap" title="swap the two runs">⇄</button>
-      <label>right <select id="fright"></select></label>
+      <b>Task board</b>
+      <label>set <select id="fset"><option value="">all</option></select></label>
+      <label><input type="checkbox" id="fdiff"> only tasks where the two paired runs differ</label>
+      <span class="note">click a cell: that task, its run on the right</span>
       <span class="note" id="totals"></span>
     </div>
-    <div class="note" id="vhead"></div>
-    <div id="view" class="pair"></div>
+    <div style="max-height: 46vh; overflow: auto"><table id="grid"></table></div>
   </div>
   <div class="card">
     <div class="filters">
-      <b>All tasks</b>
-      <label>set <select id="fset"><option value="">all</option></select></label>
-      <label><input type="checkbox" id="fdiff"> only tasks where the two runs differ</label>
-      <span class="note">click a row to open that task above</span>
+      <span id="vhead"></span>
+      <label>episode <select id="fep"></select></label>
+      <label>left <select id="fleft"></select></label>
+      <button type="button" id="swap" title="swap the two runs">⇄</button>
+      <label>right <select id="fright"></select></label>
     </div>
-    <div style="max-height: 50vh; overflow: auto"><table id="grid"></table></div>
+    <div class="note" id="vinst"></div>
+    <div id="view" class="pair"></div>
   </div>
 </main>
 <script>
@@ -97,14 +96,6 @@ function readHash() {
 const writeHash = () => { location.hash = new URLSearchParams({task: ST.task, ep: ST.ep, left: ST.left, right: ST.right}).toString(); };
 
 function controls() {
-  const ft = $("ftask"); ft.replaceChildren();
-  let grp = null, lastSet = null;
-  for (const t of D.tasks) {
-    if (t.set !== lastSet) { grp = el("optgroup", {label: t.set.replace("_", " ")}); ft.append(grp); lastSet = t.set; }
-    const sl = t.episodes.map(e => mark(get(ST.left, t.task, e))).join(""), sr = t.episodes.map(e => mark(get(ST.right, t.task, e))).join("");
-    grp.append(el("option", {value: t.task, text: `${t.task}   ${sl} | ${sr}`}));
-  }
-  ft.value = ST.task;
   const fe = $("fep"); fe.replaceChildren();
   for (const e of taskOf(ST.task).episodes)
     fe.append(el("option", {value: e, text: `${e}   ${mark(get(ST.left, ST.task, e))} | ${mark(get(ST.right, ST.task, e))}`}));
@@ -149,27 +140,30 @@ function column(rk) {
 
 function view() {
   const any = D.runs.map(r => get(r.key, ST.task, ST.ep)).find(Boolean);
-  $("vhead").textContent = `${ST.task} · episode ${ST.ep} · ${taskOf(ST.task).set.replace("_", " ")}` + (any ? ` · instruction: ${any.instruction || ""}` : "");
+  $("vhead").replaceChildren(el("b", {text: ST.task}), el("span", {cls: "set", text: "  " + taskOf(ST.task).set.replace("_", " ")}));
+  $("vinst").textContent = any ? "instruction: " + (any.instruction || "") : "";
   $("view").replaceChildren(column(ST.left), column(ST.right));
 }
 
 function grid() {
   const fs = $("fset").value, fd = $("fdiff").checked, tb = $("grid"); tb.replaceChildren();
   const head = el("tr", {}, [el("th", {text: "task"}), el("th", {text: "set"})]);
-  for (const r of D.runs) head.append(el("th", {text: r.label, style: r.key === ST.left || r.key === ST.right ? "color:var(--s1)" : ""}));
+  for (const r of D.runs) head.append(el("th", {text: r.label + (r.key === ST.left ? " (left)" : r.key === ST.right ? " (right)" : ""),
+    style: r.key === ST.left || r.key === ST.right ? "color:var(--s1)" : ""}));
   tb.append(head);
   const tot = D.runs.map(() => [0, 0]);
   for (const {task, set, episodes} of D.tasks) {
     if (fs && set !== fs) continue;
     const sig = k => episodes.map(e => { const x = get(k, task, e); return x ? (x.success ? 1 : 0) : "-"; }).join("");
     if (fd && sig(ST.left) === sig(ST.right)) continue;
-    const tr = el("tr", {cls: task === ST.task ? "sel" : "", style: "cursor:pointer"}, [el("td", {text: task}), el("td", {cls: "set", text: set.replace("_", " ")})]);
-    tr.onclick = () => { ST.task = task; ST.ep = episodes[0]; writeHash(); window.scrollTo({top: 0, behavior: "smooth"}); };
+    const tr = el("tr", {cls: task === ST.task ? "sel" : ""}, [el("td", {text: task}), el("td", {cls: "set", text: set.replace("_", " ")})]);
     D.runs.forEach((r, i) => {
       const td = el("td", {cls: "cell"});
       for (const e of episodes) { const x = get(r.key, task, e);
         td.append(el("span", {cls: x ? (x.success ? "ok" : "no") : "na", text: mark(x), title: x ? `episode ${e}: ${x.success ? "success" : x.end}` : "not finished yet"}), " ");
         if (x) { tot[i][0] += x.success ? 1 : 0; tot[i][1] += 1; } }
+      td.onclick = () => { ST.task = task; ST.ep = episodes[0]; if (r.key !== ST.left) ST.right = r.key; writeHash();
+        $("view").scrollIntoView({behavior: "smooth", block: "start"}); };
       tr.append(td);
     });
     tb.append(tr);
@@ -180,7 +174,6 @@ function grid() {
 }
 
 function render() { readHash(); controls(); view(); grid(); }
-$("ftask").onchange = e => { ST.task = e.target.value; ST.ep = taskOf(ST.task).episodes[0]; writeHash(); };
 $("fep").onchange = e => { ST.ep = +e.target.value; writeHash(); };
 $("fleft").onchange = e => { ST.left = e.target.value; writeHash(); };
 $("fright").onchange = e => { ST.right = e.target.value; writeHash(); };
