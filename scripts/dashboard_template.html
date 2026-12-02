@@ -306,7 +306,7 @@ function renderPipe() {
     edge(`M${rx},${ry} L${tx - 2},${ty}`, status(0, "s2_train"), (ST.s2_train || {}).status || "queued", true); }
   { const [ax, ay] = center("start", 3, "bottom"), [bx, by] = center("start", 4, "top");
     edge(`M${ax},${ay} L${bx},${by - 2}`, (ST.eval_s1s2 || {}).status || "queued", (ST.s2_train || {}).status || "queued"); }
-  for (const [i, key, name, s0] of [[2, "s1", "System1 start", ST.s1], [3, "s2_train", "System2 base", ST.s2_train],
+  for (const [i, key, name, s0] of [[2, "s1", "S1 base", ST.s1], [3, "s2_train", "S2 base", ST.s2_train],
                                     [4, "eval_s1s2", "Held-out S1 + S2", ST.eval_s1s2]]) {
     const s = s0 || {status: "queued"}, p = pos("start", i), st = s.status || "queued", [ic, lab] = STATUS[st] || ["?", st];
     const node = svg("g", {class: "node " + st, tabindex: 0, role: "button", "aria-label": `start ${name}: ${lab}`});
@@ -314,7 +314,7 @@ function renderPipe() {
     node.append(svg("rect", {class: "box", x: p.x, y: p.y, width: bw, height: bh, rx: 8}));
     node.append(svg("text", {class: "t", x: p.x + 10, y: p.y + 19, text: `${ic}  ${name}`}));
     cornerTime(node, s, st, p);
-    const kl = key === "s1" ? "270k checkpoint" : key === "eval_s1s2" ? keyLine("eval_s1s2", s, 0)
+    const kl = key === "s1" ? "S1 base (270k)" : key === "eval_s1s2" ? keyLine("eval_s1s2", s, 0)
       : keyLine("s2_train", s, 0) || "old set, 2 epochs";
     node.append(svg("text", {class: "k", x: p.x + 10, y: p.y + 37, text: lab + " · " + kl}));
     const pr = key === "s1" ? null : progressOf(key, s);
@@ -544,7 +544,7 @@ function stageCard(key, name, s, it) {
       ["started / finished", s.started ? `${s.started} → ${s.finished || "…"}` : null], ["results (S3)", s.uri, true]]));
     const sets = s.by_set && Object.keys(s.by_set).length ? s.by_set : null;
     if (sets) {
-      card.append(el("div", {cls: "note", text: "by task set (the tick: the start, S1 270k + the S2 base)"}));
+      card.append(el("div", {cls: "note", text: "by task set (the tick: the start, S1 base + S2 base)"}));
       for (const [name, v] of Object.entries(sets)) {
         const b0 = startSets[name];
         card.append(el("div", {cls: "hbar"}, [el("span", {cls: "lab", text: name}),
@@ -563,7 +563,7 @@ function renderDetail(focus) {
   S.iterations.forEach(it => tabs.append(el("button", {type: "button", cls: SEL === it.k ? "sel" : "", text: it.label, onclick: () => { SEL = it.k; renderAll(); }})));
   const box = document.getElementById("stages"); box.replaceChildren();
   if (SEL === "start" && S.start) {
-    const c1 = el("div", {cls: "stage", id: "stage-s1start"}, [el("div", {cls: "hd"}, [el("b", {text: "System1 start"}), badge("done")]),
+    const c1 = el("div", {cls: "stage", id: "stage-s1start"}, [el("div", {cls: "hd"}, [el("b", {text: "S1 base"}), badge("done")]),
       kv([["checkpoint", S.start.s1.ckpt, true], ["note", S.start.s1.note]])]);
     box.append(c1, stageCard("s2_train", "System2 base training", S.start.s2_train, S.start),
                stageCard("eval_s1s2", "Held-out S1 + S2 (the start)", S.start.eval_s1s2, S.start));

@@ -582,14 +582,14 @@ def live_state(config: str) -> dict:
         for key in ("rollout", "preprocess", "s1_train", "s2_train", "eval_s1s2", "eval_s1s2h"):
             _durations(it.get(key) or {})
     ho = (cfg.get("dashboard") or {}).get("heldout") or {}
-    start_eval = _heldout(cfg, (ho.get("s1s2") or {}).get("start"), "System1 270k + the System2 base")
+    start_eval = _heldout(cfg, (ho.get("s1s2") or {}).get("start"), "S1 base (270k) + S2 base")
     if start_eval["status"] == "running" and start_eval.get("units"):
         now_running.append({"k": "start", "stage": "eval_s1s2",
                             "progress": (start_eval.get("episodes") or 0) / start_eval["units"], "eta": ""})
     refs = [{**_heldout(cfg, x.get("run"), x.get("label") or x.get("run")), "label": x.get("label") or x.get("run")}
             for x in (ho.get("reference") or [])]
     start = {"k": "start", "label": "start",
-             "s1": {"status": "done", "ckpt": cfg["start"]["s1_ckpt"], "note": "the 270k openpi checkpoint: round 0's rollout System1"},
+             "s1": {"status": "done", "ckpt": cfg["start"]["s1_ckpt"], "note": "S1 base: the 270k openpi checkpoint (round 0's rollout System1)"},
              "s2_train": start_s2, "eval_s1s2": start_eval}
     nxt = next((f"{it['label']}: {s}" for it in iters for s in ("rollout", "preprocess", "s1_train")
                 if it[s]["status"] in ("waiting", "queued")), "all rounds done")
@@ -615,7 +615,7 @@ def live_state(config: str) -> dict:
                        "api_price": r.get("api_price")},
             "now": {"running": now_running, "next": nxt, "events": (st.get("events") or [])[-12:]},
             "monitor": _monitor(cfg),
-            "baseline": {"label": base.get("label", "start: System1 270k + System2 (0804), language steering"), "success": base.get("overall"),
+            "baseline": {"label": base.get("label", "start: S1 base (270k) + the 0804 S2, language steering"), "success": base.get("overall"),
                          "by_set": {a: base[a] for a in ("atomic_seen", "composite_seen", "composite_unseen") if a in base},
                          "note": base.get("note", "the earlier target-split run, 1,500 episodes")},
             "trends": trends, "iterations": iters, "start": start, "heldout_reference": refs,

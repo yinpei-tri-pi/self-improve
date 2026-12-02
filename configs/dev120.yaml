@@ -53,8 +53,8 @@ dashboard:
       start: target30_1201_s2base/new
     s1s2h: {}
     reference:
-      - {run: target30_1201_old0804/old, label: "the old S1 + S2 (S1 270k + the 0804 S2, the 53.7% arm), same episodes and cluster"}
-      - {run: target30_1201_s2r00/new, label: "S1 270k + round 0's S2 (S2 alone, S1 fixed)"}
+      - {run: target30_1201_old0804/old, label: "the old S1 + S2 (S1 base + the 0804 S2, the 53.7% arm), same episodes and cluster"}
+      - {run: target30_1201_s2r00/new, label: "S1 base + S2 round 0 (S2's gain alone, S1 fixed)"}
   start:
     s2_train: {name: yinpei-sys2-si-base-qwen3vl-4b-gb192-full-zero2-11-26-13-05-59, queues: [fss-vla-p5-48xlarge-us-west-2], steps: 5830,
                note: "submitted 2026-11-26 13:06: full0804_v4 only (562,183 samples), 2 epochs = 5,830 steps (2,915 / epoch: the smallest rank's batches), LR 1e-5 (ViT 2e-6, aligner 1e-5), cosine, 3% warmup; config sys2_train_eval/scripts/sagemaker/config_si_s2_base_full0804v4_2n.yaml"}
