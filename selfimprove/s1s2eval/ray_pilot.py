@@ -99,8 +99,9 @@ class PilotNode(RolloutNode):
 
         from ..rollout.node import Proc
 
-        sudo = subprocess.run(["docker", "info"], capture_output=True).returncode != 0
-        dk = ["sudo", "-n", "docker"] if sudo else ["docker"]
+        real = shutil.which("docker") or "/usr/bin/docker"   # the real binary: the wrapper below must not call itself
+        sudo = subprocess.run([real, "info"], capture_output=True).returncode != 0
+        dk = ["sudo", "-n", real] if sudo else [real]
         if subprocess.run(dk + ["image", "inspect", S2_IMAGE], capture_output=True).returncode != 0:
             self.note("pulling the System2 vLLM image")
             pw = subprocess.run(["aws", "ecr", "get-login-password", "--region", "us-west-2"], capture_output=True,
@@ -112,6 +113,8 @@ class PilotNode(RolloutNode):
         bin_dir.mkdir(parents=True, exist_ok=True)
         (bin_dir / "docker").write_text("#!/bin/bash\nexec " + " ".join(dk) + ' "$@"\n')
         (bin_dir / "docker").chmod(0o755)
+        if not sudo:
+            shutil.rmtree(bin_dir, ignore_errors=True)
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
@@ -133,7 +136,8 @@ class PilotNode(RolloutNode):
                 break
             except Exception:  # noqa: BLE001
                 if not self.s2.alive() or time.time() > deadline:
-                    raise RuntimeError(f"S2 vLLM failed (see {self.s2.log})") from None
+                    tail = self.s2.log.read_text(errors="replace")[-2500:] if self.s2.log.exists() else ""
+                    raise RuntimeError(f"S2 vLLM failed (exit {self.s2.p.poll()}; {self.s2.log}):\n{tail}") from None
                 time.sleep(10)
         self.note(f"System2 ready :{port} ({self.s2_model})")
         return port
