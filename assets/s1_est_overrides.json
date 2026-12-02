@@ -1,5 +1,5 @@
 {
- "_about": "System1's estimated length per (task, step type) where the old S2 (0804) clearly used another value than the step table: its usual estimate for that step type on that task (from its own predictions on the target split, not from which episodes succeeded). Only seen tasks where S1 base + S2 base lost >= 10 points to the old S2 (target30_1201); composite_unseen never.",
+ "_about": "System1's estimated length per (task, step type) where the old S2 (0804) clearly used another value than the step table: its usual estimate for that step type on that task (from its own predictions on the target split, not from which episodes succeeded). Only seen tasks where S1 base + S2 base lost >= 10 points to the old S2 (target30_1201); composite_unseen never. SearingMeat removed (12-01 rerun: its loss is the new S2's retract loops, not the estimate).",
  "tasks": {
   "StoreLeftoversInBowl": {
    "go": {
@@ -58,26 +58,6 @@
     "est_length": 100,
     "old_s2_share": 0.62,
     "n": 13,
-    "table": 50
-   }
-  },
-  "SearingMeat": {
-   "pull": {
-    "est_length": 200,
-    "old_s2_share": 0.76,
-    "n": 37,
-    "table": 100
-   },
-   "carry": {
-    "est_length": 100,
-    "old_s2_share": 0.4,
-    "n": 60,
-    "table": 50
-   },
-   "turn": {
-    "est_length": 75,
-    "old_s2_share": 0.67,
-    "n": 72,
     "table": 50
    }
   },
