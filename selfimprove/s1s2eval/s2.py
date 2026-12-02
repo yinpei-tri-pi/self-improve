@@ -89,7 +89,9 @@ class Conversation:
         return t
 
 
-def clip_frame_indices(n_steps: int) -> list[int]:
-    """The frames of a segment of ``n_steps`` executed steps that System2 sees (training's ``clip_steps`` over the
-    segment's frames 0..n-1: every 5th control step, at most 32, both ends)."""
-    return R.clip_steps(0, max(0, n_steps - 1))
+def clip_frame_indices(n_steps: int, start: int = 0) -> list[int]:
+    """The frames of a segment of ``n_steps`` executed steps, starting at the episode's step ``start``, that System2
+    sees: training's ``clip_steps(start, start + n - 1)`` (every 5th control step, at most 32, both ends) as indices
+    into the segment's frames. ``start`` matters: clip_steps rounds absolute steps (half to even), so the same length
+    at another start can pick a neighbouring frame."""
+    return [t - start for t in R.clip_steps(start, start + max(0, n_steps - 1))]

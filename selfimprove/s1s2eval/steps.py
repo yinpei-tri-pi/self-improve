@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import statistics
 from collections import defaultdict
 from pathlib import Path
@@ -63,6 +64,46 @@ def main(argv: list[str] | None = None) -> int:
         print(prim, for_subgoal(prim + " x", t["types"]))
     print(f"{len(t['types'])} types -> {args.out}")
     return 0
+
+
+
+# -- the other estimate source: what System1 base was trained with per subgoal (HexaShell's s1_est.json) ---------
+HEXASHELL = Path(os.environ.get("SI_HEXASHELL_ROOT", "~/HexaShell-s1")).expanduser()
+_S1EST: dict | None = None
+
+
+def s1_est_options(subgoal: str) -> tuple[list[tuple[int, float]], str]:
+    """HexaShell's ``S1.est_options``: the est_length values System1 base was trained with for this subgoal (most
+    probable first) - as worded, else without 'continue to' / 'again', else by its first word, else 50."""
+    import re
+
+    global _S1EST
+    if _S1EST is None:
+        _S1EST = json.loads((HEXASHELL / "hexashell" / "benches" / "robocasa" / "s1_est.json").read_text())
+    opts = _S1EST.get("options") or {}
+    text = " ".join(str(subgoal or "").split()).strip().rstrip(".").lower()
+    base = re.sub(r"\s+again$", "", re.sub(r"^continue to\s+", "", text))
+    for key in (text, base):
+        if key in opts:
+            return [(int(v), float(p)) for v, p in opts[key]], "trained"
+    verb = text.split(" ", 1)[0] if text else ""
+    if verb in (_S1EST.get("verb_options") or {}):
+        return [(int(v), float(p)) for v, p in _S1EST["verb_options"][verb]], "verb"
+    return [(50, 1.0)], "default"
+
+
+def for_subgoal_s1est(subgoal: str, cap: int = 400) -> dict:
+    """{"type", "est_length", "budget", ...} from s1_est.json: the most probable trained estimate, the old loop's
+    budget min(cap, 2 x estimate)."""
+    opts, src = s1_est_options(subgoal)
+    est = int(opts[0][0])
+    return {"type": f"{(subgoal or '-').split(' ', 1)[0]} ({src})", "est_length": est, "budget": int(min(cap, 2 * est)),
+            "median": None, "p90": None}
+
+
+def pick(subgoal: str, table: dict, source: str = "table", cap: int = 400) -> dict:
+    """The estimate for a subgoal from ``source``: 'table' (the step table: per step type) or 's1est' (per subgoal)."""
+    return for_subgoal_s1est(subgoal, cap) if source == "s1est" else for_subgoal(subgoal, table, cap)
 
 
 if __name__ == "__main__":

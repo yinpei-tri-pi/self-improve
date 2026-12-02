@@ -38,13 +38,13 @@ class S1S2Node(TG.EvalNode):
     """An eval stack (S1 server + S2 vLLM on one GPU, from EvalNode) that runs either loop for one episode."""
 
     def run_new(self, task: str, episode: int, attempt: int = 1, *, upload_uri: str, steer: str = "full",
-                mode: str = "s1s2") -> dict:
+                mode: str = "s1s2", est_source: str = "table") -> dict:
         t0 = time.time()
         out = self.dir / "s1s2eval"
         flat = f"{task}__target__episode_{int(episode):06d}"
         cmd = [self.robocasa_python, "-m", "selfimprove.s1s2eval.run", "--out", str(out), "--unit", f"{task}:{int(episode)}",
                "--lerobot-dir", self.lerobot_dir(task), "--s1-port", str(self.s1_port), "--s2-port", str(self.s2_port),
-               "--s1-ckpt", str(self.s1_dir), "--steer", steer, "--mode", mode, "--s3", "none"]
+               "--s1-ckpt", str(self.s1_dir), "--steer", steer, "--mode", mode, "--s3", "none", "--est-source", est_source]
         env = dict(os.environ, MUJOCO_GL="egl", PYOPENGL_PLATFORM="egl", CUDA_VISIBLE_DEVICES=self.gpu,
                    SI_OPENPI_DIR=str(self.openpi), SYS2_REPO=str(self.sys2), PYTHONPATH=str(HERE))
         res = {"task": task, "episode": int(episode), "attempt": attempt, "node": self.name}
@@ -76,7 +76,8 @@ class S1S2Node(TG.EvalNode):
 
 
 def run(cfg: Config, *, arm: str, s1_ckpt: str, s2_ckpt: str, run_name: str, nodes: int, per_task: int,
-        tasks: list[str] | None, steer: str, local: bool, request_gpus: int | None = None) -> dict:
+        tasks: list[str] | None, steer: str, local: bool, request_gpus: int | None = None,
+        est_source: str = "table") -> dict:
     import ray
 
     from ..pool import run_pool
@@ -110,7 +111,8 @@ def run(cfg: Config, *, arm: str, s1_ckpt: str, s2_ckpt: str, run_name: str, nod
                  "SI_NODE_DIR", "SI_HEXASHELL_ROOT"):
         if os.environ.get(name):
             env_vars[name] = os.environ[name]
-    meta = {"arm": arm, "s1_ckpt": s1_ckpt, "s2_ckpt": s2_ckpt, "steer": steer, "units": len(all_units),
+    meta = {"arm": arm, "s1_ckpt": s1_ckpt, "s2_ckpt": s2_ckpt, "steer": steer, "est_source": est_source,
+            "units": len(all_units),
             "per_task": per_task, "started": time.strftime("%F %T")}
     s3.write_json(f"{prefix}/run.json", meta)
     if todo:
@@ -141,7 +143,7 @@ def run(cfg: Config, *, arm: str, s1_ckpt: str, s2_ckpt: str, run_name: str, nod
             uri = f"{prefix}/{flat(u)}"
             if arm == "old":
                 return node.run_unit.remote(u["task"], u["episode"], a, upload_uri=uri)
-            return node.run_new.remote(u["task"], u["episode"], a, upload_uri=uri, steer=steer)
+            return node.run_new.remote(u["task"], u["episode"], a, upload_uri=uri, steer=steer, est_source=est_source)
 
         run_pool(make_node=lambda: RayNode.options(max_concurrency=int(e.get("stacks_per_gpu", 1)) + 2).remote(
                      cfg.raw, s1_ckpt, s2_ckpt, label),
@@ -189,6 +191,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--per-task", type=int, default=30)
     ap.add_argument("--tasks", default="")
     ap.add_argument("--steer", default="full")
+    ap.add_argument("--est-source", choices=("table", "s1est"), default="table")
     ap.add_argument("--local", action="store_true")
     ap.add_argument("--request-gpus", type=int, default=None, help="the cluster-wide GPU request (the sum over the arms "
                                                                    "running at once); default: --nodes")
@@ -198,7 +201,8 @@ def main(argv: list[str] | None = None) -> int:
     s3.configure(cfg.get("aws_profile") if args.local else None, cfg.region)
     print(json.dumps(run(cfg, arm=args.arm, s1_ckpt=args.s1_ckpt, s2_ckpt=args.s2_ckpt, run_name=args.run,
                          nodes=args.nodes, per_task=args.per_task, tasks=[t for t in args.tasks.split(",") if t] or None,
-                         steer=args.steer, local=args.local, request_gpus=args.request_gpus), indent=1))
+                         steer=args.steer, local=args.local, request_gpus=args.request_gpus,
+                         est_source=args.est_source), indent=1))
     return 0
 
 

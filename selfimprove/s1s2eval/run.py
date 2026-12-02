@@ -114,6 +114,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--tasks", default="", help="comma-separated; default: every target task")
     ap.add_argument("--steer", choices=sorted(ARMS), default="full")
     ap.add_argument("--mode", choices=("s1s2", "s1s2h"), default="s1s2")
+    ap.add_argument("--est-source", choices=("table", "s1est"), default="table",
+                    help="System1's estimated length: the step table (per step type) or s1_est.json (per subgoal, what "
+                         "System1 base was trained with; the old loop's budget min(400, 2 x est))")
     ap.add_argument("--shard", default="0/1", help="i/n: this process runs every n-th episode from the i-th")
     ap.add_argument("--resume", action="store_true", help="skip episodes with a finished episode.json")
     ap.add_argument("--s3", default="auto", help="upload every episode under this prefix (auto: <S3_ROOT>/<out name>; "
@@ -159,7 +162,7 @@ def main(argv: list[str] | None = None) -> int:
             continue
         ld = args.lerobot_dir if (args.unit and args.lerobot_dir) else lerobot_dir(task)
         d = E.run_episode(ld, ep, s1, s2, args.out, args=ce_args, norm_stats=norm, step_table=table,
-                          mode=args.mode, steer_cfg=ARMS[args.steer])
+                          mode=args.mode, steer_cfg=ARMS[args.steer], est_source=args.est_source)
         keys = ("task_name", "episode_index", "episode_success", "termination", "n_turns", "n_env_steps", "decisions",
                 "n_rule_interventions", "seconds", "error")
         with open(args.out / "index.jsonl", "a") as fh:

@@ -57,10 +57,10 @@ def _write_json(path: Path, obj) -> None:
     path.write_text(json.dumps(obj, indent=1, default=str))
 
 
-def _write_clip(frames: list[np.ndarray], path: Path) -> int:
+def _write_clip(frames: list[np.ndarray], path: Path, start: int = 0) -> int:
     """The segment's clip as System2 trains on it: 256x768 tiles, training's frame choice, 4 fps h264 (openpi's
     sys2_client.write_clip: imageio's bundled ffmpeg, the nodes have no ffmpeg binary; x264, crf 26, yuv420p)."""
-    idx = clip_frame_indices(len(frames))
+    idx = clip_frame_indices(len(frames), start)
     tiles = [CE._model_tile(frames[i]) for i in idx]
     S2C.write_clip(tiles, path)
     return len(tiles)
@@ -68,6 +68,7 @@ def _write_clip(frames: list[np.ndarray], path: Path) -> int:
 
 def run_episode(lerobot_dir: Path, ep_index: int, s1_client, s2_client, out_dir: Path, *, args, norm_stats,
                 step_table: dict, mode: str = "s1s2", steer_cfg: dict | None = None, expert_fn=None,
+                est_source: str = "table",
                 max_turns: int = 100) -> dict:
     """One episode; writes <out_dir>/<Task>__target__episode_NNNNNN/{episode.json, turnNN/scene.png|clip.mp4}."""
     t0 = time.time()
@@ -79,6 +80,7 @@ def run_episode(lerobot_dir: Path, ep_index: int, s1_client, s2_client, out_dir:
     ep_dir.mkdir(parents=True, exist_ok=True)
     steer_cfg = dict(steer_cfg or {})
     doc = {"task_name": task, "episode_index": int(ep_index), "instruction": goal, "mode": mode, "steering": steer_cfg,
+           "est_source": est_source,
            "lerobot_dir": str(ld), "turns": [], "s2_system_prompt": None, "error": None}
     stop_cfg = CE.StopConfig(progress_thresh=args.stop_progress, eps=args.stop_eps, window=args.stop_window)
     cap = int(args.max_steps_cap)
@@ -117,7 +119,7 @@ def run_episode(lerobot_dir: Path, ep_index: int, s1_client, s2_client, out_dir:
             held = steer.held()
             if held:  # a rule borrowed the last turn: its held subgoal runs now, System2 is not asked
                 subgoal, milestone, decision = held["subgoal"], conv.current_milestone, None
-                sz = ST.for_subgoal(subgoal, step_table, cap=cap)
+                sz = ST.pick(subgoal, step_table, est_source, cap=cap)
                 est = int(held.get("est") or sz["est_length"])
                 rr = {"skip_s1": False, "force_steps": 0, "stop_episode": False, "interventions": [],
                       "plan": plan_text(conv, milestone, subgoal)}
@@ -129,7 +131,7 @@ def run_episode(lerobot_dir: Path, ep_index: int, s1_client, s2_client, out_dir:
                 conv.observe(reply)
                 judge, subgoal = reply["judge"], reply.get("subgoal") or ""
                 milestone, decision = reply.get("milestone") or conv.current_milestone, reply.get("decision")
-                sz = ST.for_subgoal(subgoal or "-", step_table, cap=cap)
+                sz = ST.pick(subgoal or "-", step_table, est_source, cap=cap)
                 rr = steer.apply(conv, judge=judge, milestone=milestone, subgoal=subgoal, est=sz["est_length"], turn=k)
                 if judge in ("task_finish", "task_failed") and not rr.get("suppress_task_finish"):
                     term = f"s2_{judge}"
@@ -152,7 +154,7 @@ def run_episode(lerobot_dir: Path, ep_index: int, s1_client, s2_client, out_dir:
                     continue
                 if rr.get("requery_s2"):
                     rec["requery_s2_ignored"] = True  # the new System2 never sees the rules' plan: same answer
-                sz = ST.for_subgoal(subgoal, step_table, cap=cap)
+                sz = ST.pick(subgoal, step_table, est_source, cap=cap)
             skips = 0
             by = "agent" if (mode == "s1s2h" and decision == "expert" and expert_fn is not None) else "s1"
             step = conv.add_step(milestone, subgoal, by, decision)
@@ -195,7 +197,7 @@ def run_episode(lerobot_dir: Path, ep_index: int, s1_client, s2_client, out_dir:
             if not frames:  # nothing ran: show the scene as a still clip
                 frames = [SE._stacked_from_obs(anchor)] * 2
             clip = ep_dir / f"turn{k:02d}" / "clip.mp4"
-            rec["clip_frames"] = _write_clip(frames, clip)
+            rec["clip_frames"] = _write_clip(frames, clip, steps_used - n)  # the segment's first step in the episode
             rec["gripper"] = grip = gripper_status(roll.get("grip_cmds") or [])
             system, user = conv.turn_prompt(grip, "ongoing")
             last_ask = (system, user, {"video": clip, "n_video_frames": rec["clip_frames"]})
