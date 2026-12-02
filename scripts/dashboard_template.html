@@ -80,7 +80,9 @@ main { padding: 0 28px 40px; display: grid; gap: 16px; grid-template-columns: mi
 .legend .sw { display: inline-block; width: 22px; height: 0; border-top: 2px solid var(--axis); vertical-align: middle; margin-right: 6px; }
 /* charts */
 .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 14px; min-width: 0; }
-.chart { position: relative; } .chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+.chart { position: relative; } .chart.wide { grid-column: 1 / -1; order: -1; max-width: 1100px; }
+.legend-row { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12.5px; color: var(--ink2); margin: 2px 0 4px; }
+.legend-row .key { display: inline-block; width: 16px; border-top: 3px solid; margin-right: 5px; vertical-align: middle; } .chart svg { display: block; width: 100%; height: auto; overflow: visible; }
 .chart .ttl { font-size: 13px; font-weight: 600; margin-bottom: 2px; } .chart .val { font-size: 22px; font-weight: 600; }
 .axis text { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .axis line, .axis path { stroke: var(--axis); } .gridl { stroke: var(--grid); stroke-width: 1; }
@@ -373,11 +375,13 @@ function renderPipe() {
 }
 
 /* ---------------- a line chart with a crosshair ---------------- */
-function lineChart(host, {title, value, xs, xlabel, series, yfmt, ymin, ymax, ref, categorical}) {
-  const W = 340, H = 170, m = {l: 44, r: 14, t: 10, b: 26};
-  const wrap = el("div", {cls: "chart"}), tip = el("div", {cls: "tip"});
+function lineChart(host, {title, value, xs, xlabel, series, yfmt, ymin, ymax, ref, categorical, wide}) {
+  // wide: a row of its own, drawn larger, with a legend
+  const W = wide ? 960 : 340, H = wide ? 330 : 170, m = {l: 44, r: wide ? 130 : 14, t: 10, b: 26};
+  const wrap = el("div", {cls: "chart" + (wide ? " wide" : "")}), tip = el("div", {cls: "tip"});
   wrap.append(el("div", {cls: "ttl", text: title}));
   if (value != null) wrap.append(el("div", {cls: "val", text: value}));
+  if (wide) wrap.append(el("div", {cls: "legend-row"}, series.map(s => el("span", {}, [el("span", {cls: "key", style: `border-color:${s.color}`}), s.name]))));
   const g = svg("svg", {viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": title});
   const all = series.flatMap(s => s.values.filter(v => v != null));
   if (ref != null) all.push(ref.value);
@@ -404,9 +408,11 @@ function lineChart(host, {title, value, xs, xlabel, series, yfmt, ymin, ymax, re
   }
   if (series.length > 1) {
     const ends = series.map(s => { const li = s.values.map((v, i) => v == null ? -1 : i).filter(i => i >= 0).pop();
-      return li == null || li < 0 ? null : {name: s.name, x: X(li), y: Y(s.values[li])}; }).filter(Boolean).sort((a, b) => a.y - b.y);
+      const n = s.values.filter(v => v != null).length;   // wide: a series with one point is named by the legend only
+      return li == null || li < 0 || (wide && n < 2) ? null : {name: s.name, x: X(li), y: Y(s.values[li])}; }).filter(Boolean).sort((a, b) => a.y - b.y);
     for (let i = 1; i < ends.length; i++) if (ends[i].y - ends[i - 1].y < 13) ends[i].y = ends[i - 1].y + 13;
-    for (const e of ends) g.append(svg("text", {x: Math.min(e.x - 4, W - 2), y: e.y - 6, "text-anchor": "end", style: "fill:var(--ink2);font-size:11px", text: e.name}));
+    for (const e of ends) g.append(wide ? svg("text", {x: e.x + 8, y: e.y + 4, "text-anchor": "start", style: "fill:var(--ink2);font-size:12px", text: e.name})
+                                        : svg("text", {x: Math.min(e.x - 4, W - 2), y: e.y - 6, "text-anchor": "end", style: "fill:var(--ink2);font-size:11px", text: e.name}));
   }
   const cross = svg("line", {class: "cross", y1: m.t, y2: H - m.b, visibility: "hidden"});
   g.append(cross);
@@ -444,7 +450,11 @@ function renderTrends() {
                                 {name: "S1 base + S2 k", values: [st0.success].concat(t.eval_s1base_s2k_success || []), color: "var(--muted)"},
                                 {name: "S1 k + S2 base", values: [st0.success].concat(t.eval_s1k_s2base_success || []), color: "var(--s3)"},
                                 {name: "S1 k + old S2", values: [((S.start || {}).eval_s1k_s2old || {}).success].concat(t.eval_s1k_s2old_success || []), color: "var(--ink2)"}],
-    yfmt: v => pct(v, 0), ymin: 0.3, ymax: 1,
+    yfmt: v => pct(v, 0), wide: true, ...(() => {   // the range from the data (+-5 points), so the differences show
+      const v = [st0.success, refOld.success].concat(t.eval_success, t.eval_s1s2h_success, t.eval_s1base_s2k_success || [],
+        t.eval_s1k_s2base_success || [], t.eval_s1k_s2old_success || []).filter(x => x != null);
+      return v.length ? {ymin: Math.max(0, Math.floor(20 * Math.min(...v)) / 20 - 0.05), ymax: Math.min(1, Math.ceil(20 * Math.max(...v)) / 20 + 0.05)} : {ymin: 0, ymax: 1};
+    })(),
     ref: refOld.success != null ? {value: refOld.success, label: "old S1+S2 " + pct(refOld.success, 1)}
                                 : {value: S.baseline.success, label: "53.7% run " + pct(S.baseline.success, 1)}});
   lineChart(host, {title: "System1 decided (System2's 'model' share, held out)",

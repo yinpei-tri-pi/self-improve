@@ -151,6 +151,11 @@ _TERMINAL = ("SUCCEEDED", "FAILED")
 EVAL_ROOT = "s3://tri-ml-datasets-uw2/yinpeidai/self_improve/eval_s1s2"
 
 
+def _done_rate(card: dict):
+    """A held-out run's success for the curves: only once the run is done (a running run's rate is a partial sample)."""
+    return card.get("success") if card.get("status") == "done" else None
+
+
 def DIAG_LANES(k):
     """The frozen pairings of round k: (config key under dashboard.heldout, label)."""
     return (("s1k_s2base", f"S1 round {k} + S2 base (S2 frozen)"), ("s1base_s2k", f"S1 base + S2 round {k} (S1 frozen)"),
@@ -569,10 +574,10 @@ def live_state(config: str) -> dict:
         trends["iterations"].append(f"round {k}")
         trends["rollout_success"].append(prog.get("success_rate"))
         trends["s1_step_share"].append(prog.get("s1_step_share"))
-        trends["eval_success"].append(ev.get("success"))
-        trends["eval_s1s2h_success"].append(evh.get("success"))
+        trends["eval_success"].append(_done_rate(ev))
+        trends["eval_s1s2h_success"].append(_done_rate(evh))
         for key2, card in diag.items():
-            trends.setdefault(f"{key2}_success", []).append(card.get("success"))
+            trends.setdefault(f"{key2}_success", []).append(_done_rate(card))
         trends["s1_decided_s1s2"].append(ev.get("s1_decided"))
         trends["s1_decided_s1s2h"].append(evh.get("s1_decided"))
         trends["api_cost_usd"].append(prog.get("api_cost_usd"))
