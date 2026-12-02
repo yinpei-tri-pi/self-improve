@@ -88,17 +88,18 @@ def fetch(run: dict, task: str, ep: int, media: Path) -> dict | None:
         subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", fh.name, "-c", "copy",
                         str(video)], check=False)
         Path(fh.name).unlink(missing_ok=True)
-    turns, t0 = [], 0.0
-    for t in doc.get("turns") or []:
+    turns, t0, p_prev = [], 0.0, None
+    for t in doc.get("turns") or []:   # a turn's decision came from the PREVIOUS reply: so did its P(expert)
         p = parsed(t)
         n_fr = int(t.get("clip_frames") or 0) if (d / f"turn{int(t.get('turn', 0)):02d}" / "clip.mp4").exists() else 0
         turns.append({"k": t.get("turn"), "subgoal": t.get("subgoal"), "milestone": t.get("milestone"),
-                      "decision": t.get("decision"), "p": t.get("p_expert"), "est": t.get("est_length"),
+                      "decision": t.get("decision"), "p": p_prev if t.get("decision") else None, "est": t.get("est_length"),
                       "budget": t.get("budget"), "steps": t.get("n_steps"), "stop": t.get("stop_reason"),
                       "judge": "success" if t.get("env_success") else p.get("judge"), "thought": p.get("thought"),
                       "rule": bool(t.get("interventions")) or bool(t.get("held_by_rule")), "t0": round(t0, 2),
                       "dur": round(n_fr / 4.0, 2)})
         t0 += n_fr / 4.0
+        p_prev = t.get("p_expert")
     return {"success": bool(doc.get("episode_success")), "end": doc.get("termination"), "turns_n": doc.get("n_turns"),
             "steps": doc.get("n_env_steps"), "instruction": doc.get("instruction"),
             "video": f"media/{run['key']}/{flat}/episode.mp4" if video.exists() else None,
@@ -127,7 +128,8 @@ def main() -> int:
     runs = runs_of(cfg, args.lanes.split(","))
     media = args.out / "media"
     data = {"runs": [{k: r[k] for k in ("key", "label", "ref", "lane")} for r in runs],
-            "tasks": [{"task": t, "set": s, "episodes": eps_of.get(t, [])} for t, s in tasks], "per_task": args.per_task, "ep": {}}
+            "tasks": [{"task": t, "set": s, "episodes": eps_of.get(t, [])} for t, s in tasks], "per_task": args.per_task,
+            "built": time.strftime("%F %H:%M"), "ep": {}}
     jobs = [(r, t, e) for r in runs for t, _ in tasks for e in eps_of.get(t, [])]
     with ThreadPoolExecutor(16) as pool:
         for (r, t, e), res in zip(jobs, pool.map(lambda j: fetch(*j, media), jobs)):

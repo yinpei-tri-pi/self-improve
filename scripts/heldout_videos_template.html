@@ -31,7 +31,8 @@ td.cell:hover, tr.sel td { background: var(--run-wash); }
 .set { color: var(--muted); font-size: 12px; }
 .filters { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
 select, input { font: inherit; padding: 2px 6px; background: var(--surface); color: var(--ink); border: 1px solid var(--axis); border-radius: 6px; }
-#view { display: grid; grid-template-columns: repeat(auto-fill, minmax(560px, 1fr)); gap: 12px; }
+#view.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 8px; }
+.turns { max-height: 52vh !important; }
 .col { border: 1px solid var(--ring); border-radius: 8px; padding: 8px; background: var(--page); min-width: 0; }
 .col h3 { margin: 0 0 4px; font-size: 14px; display: flex; gap: 8px; align-items: baseline; }
 .col video { width: 100%; background: #000; border-radius: 4px; }
@@ -51,101 +52,144 @@ select, input { font: inherit; padding: 2px 6px; background: var(--surface); col
 <main>
   <div class="card">
     <div class="filters">
-      <label>set <select id="fset"><option value="">all</option></select></label>
-      <label>task <input id="ftask" placeholder="filter" size="18"></label>
-      <label><input type="checkbox" id="fdiff"> only tasks where the runs differ</label>
+      <label>task <select id="ftask"></select></label>
+      <label>episode <select id="fep"></select></label>
+      <span style="width:14px"></span>
+      <label>left <select id="fleft"></select></label>
+      <button type="button" id="swap" title="swap the two runs">⇄</button>
+      <label>right <select id="fright"></select></label>
       <span class="note" id="totals"></span>
     </div>
-    <div style="max-height: 46vh; overflow: auto"><table id="grid"></table></div>
+    <div class="note" id="vhead"></div>
+    <div id="view" class="pair"></div>
   </div>
-  <div class="card"><div class="note" id="vhead">Click a cell: that task's episode in every run, side by side.</div><div id="view"></div></div>
+  <div class="card">
+    <div class="filters">
+      <b>All tasks</b>
+      <label>set <select id="fset"><option value="">all</option></select></label>
+      <label><input type="checkbox" id="fdiff"> only tasks where the two runs differ</label>
+      <span class="note">click a row to open that task above</span>
+    </div>
+    <div style="max-height: 50vh; overflow: auto"><table id="grid"></table></div>
+  </div>
 </main>
 <script>
 const D = /*DATA*/null;
 const el = (t, a = {}, kids = []) => { const e = document.createElement(t);
   for (const [k, v] of Object.entries(a)) { if (k === "text") e.textContent = v; else if (k === "cls") e.className = v; else if (k.startsWith("on")) e[k] = v; else e.setAttribute(k, v); }
   for (const c of [].concat(kids)) if (c != null) e.append(c); return e; };
-const get = (r, t, e) => D.ep[`${r.key}|${t}|${e}`];
+const $ = id => document.getElementById(id);
+const get = (rk, t, e) => D.ep[`${rk}|${t}|${e}`];
 const pct = v => v == null ? "–" : (100 * v).toFixed(0) + "%";
-let SEL = null;
+const runOf = k => D.runs.find(r => r.key === k);
+const taskOf = t => D.tasks.find(x => x.task === t);
+const mark = x => x ? (x.success ? "✓" : "✗") : "·";
+const ST = {task: D.tasks[0].task, ep: D.tasks[0].episodes[0], left: D.runs[0].key, right: D.runs[D.runs.length - 1].key};
+
+function readHash() {
+  const q = new URLSearchParams(location.hash.slice(1));
+  if (q.get("task") && taskOf(q.get("task"))) ST.task = q.get("task");
+  const eps = taskOf(ST.task).episodes;
+  ST.ep = q.get("ep") != null && eps.includes(+q.get("ep")) ? +q.get("ep") : (eps.includes(ST.ep) ? ST.ep : eps[0]);
+  if (q.get("left") && runOf(q.get("left"))) ST.left = q.get("left");
+  if (q.get("right") && runOf(q.get("right"))) ST.right = q.get("right");
+}
+const writeHash = () => { location.hash = new URLSearchParams({task: ST.task, ep: ST.ep, left: ST.left, right: ST.right}).toString(); };
+
+function controls() {
+  const ft = $("ftask"); ft.replaceChildren();
+  let grp = null, lastSet = null;
+  for (const t of D.tasks) {
+    if (t.set !== lastSet) { grp = el("optgroup", {label: t.set.replace("_", " ")}); ft.append(grp); lastSet = t.set; }
+    const sl = t.episodes.map(e => mark(get(ST.left, t.task, e))).join(""), sr = t.episodes.map(e => mark(get(ST.right, t.task, e))).join("");
+    grp.append(el("option", {value: t.task, text: `${t.task}   ${sl} | ${sr}`}));
+  }
+  ft.value = ST.task;
+  const fe = $("fep"); fe.replaceChildren();
+  for (const e of taskOf(ST.task).episodes)
+    fe.append(el("option", {value: e, text: `${e}   ${mark(get(ST.left, ST.task, e))} | ${mark(get(ST.right, ST.task, e))}`}));
+  fe.value = ST.ep;
+  for (const [id, cur] of [["fleft", ST.left], ["fright", ST.right]]) {
+    const f = $(id); f.replaceChildren();
+    for (const r of D.runs) {
+      const x = get(r.key, ST.task, ST.ep);
+      f.append(el("option", {value: r.key, text: `${r.label}   ${x ? (x.success ? "✓ success" : "✗ " + x.end) : "· not finished yet"}`}));
+    }
+    f.value = cur;
+  }
+}
+
+function column(rk) {
+  const r = runOf(rk), x = get(rk, ST.task, ST.ep), col = el("div", {cls: "col"});
+  col.append(el("h3", {}, [el("span", {text: r.label}),
+    x ? el("span", {cls: x.success ? "ok" : "no", text: x.success ? "success" : x.end}) : el("span", {cls: "na", text: "not finished yet (the run is still going; the page refreshes every 30 min)"}),
+    x ? el("span", {cls: "note", text: `${x.turns_n} turns · ${x.steps} steps`}) : null]));
+  if (!x) return col;
+  const v = x.video ? el("video", {src: x.video, controls: "", preload: "metadata", muted: ""}) : el("div", {cls: "note", text: "no clips"});
+  col.append(v);
+  const list = el("div", {cls: "turns"}), rows = [];
+  for (const t of x.turns) {
+    const row = el("div", {cls: "turn"}, [
+      el("div", {}, [el("b", {text: `${t.k}. `}), t.decision ? el("span", {cls: "tag " + t.decision, text: t.decision + (t.p != null ? ` ${t.p.toFixed(2)}` : "")}) : null,
+        t.rule ? el("span", {cls: "tag", style: "background:var(--warn-wash)", text: "rule"}) : null, t.subgoal || "(System2's opening reply)"]),
+      el("div", {cls: "meta"}, [t.milestone ? t.milestone + " · " : "", t.steps != null ? `est ${t.est} · budget ${t.budget} · ran ${t.steps} (${t.stop}) · ` : "",
+        el("span", {cls: "j-" + t.judge, text: t.judge || ""})]),
+      t.thought ? el("div", {cls: "th", text: t.thought}) : null]);
+    if (t.dur > 0 && x.video) row.onclick = () => { v.currentTime = t.t0 + 0.01; v.play(); };
+    rows.push([t, row]); list.append(row);
+  }
+  if (x.video) v.addEventListener("timeupdate", () => {
+    let on = null;
+    for (const [t, row] of rows) { const a = t.dur > 0 && v.currentTime >= t.t0 && v.currentTime < t.t0 + t.dur; row.classList.toggle("on", a); if (a) on = row; }
+    if (on && !v.paused) on.scrollIntoView({block: "nearest"});
+  });
+  col.append(list);
+  return col;
+}
+
+function view() {
+  const any = D.runs.map(r => get(r.key, ST.task, ST.ep)).find(Boolean);
+  $("vhead").textContent = `${ST.task} · episode ${ST.ep} · ${taskOf(ST.task).set.replace("_", " ")}` + (any ? ` · instruction: ${any.instruction || ""}` : "");
+  $("view").replaceChildren(column(ST.left), column(ST.right));
+}
 
 function grid() {
-  const fs = document.getElementById("fset").value, ft = document.getElementById("ftask").value.toLowerCase(),
-        fd = document.getElementById("fdiff").checked;
-  const tb = document.getElementById("grid"); tb.replaceChildren();
+  const fs = $("fset").value, fd = $("fdiff").checked, tb = $("grid"); tb.replaceChildren();
   const head = el("tr", {}, [el("th", {text: "task"}), el("th", {text: "set"})]);
-  for (const r of D.runs) head.append(el("th", {text: r.label}));
+  for (const r of D.runs) head.append(el("th", {text: r.label, style: r.key === ST.left || r.key === ST.right ? "color:var(--s1)" : ""}));
   tb.append(head);
   const tot = D.runs.map(() => [0, 0]);
   for (const {task, set, episodes} of D.tasks) {
     if (fs && set !== fs) continue;
-    if (ft && !task.toLowerCase().includes(ft)) continue;
-    const marks = D.runs.map(r => episodes.map(e => get(r, task, e)));
-    if (fd) { const sig = marks.map(m => m.map(x => x ? (x.success ? 1 : 0) : "-").join("")); if (new Set(sig).size < 2) continue; }
-    const tr = el("tr", {cls: SEL && SEL.task === task ? "sel" : ""}, [el("td", {text: task}), el("td", {cls: "set", text: set.replace("_", " ")})]);
-    marks.forEach((m, i) => {
+    const sig = k => episodes.map(e => { const x = get(k, task, e); return x ? (x.success ? 1 : 0) : "-"; }).join("");
+    if (fd && sig(ST.left) === sig(ST.right)) continue;
+    const tr = el("tr", {cls: task === ST.task ? "sel" : "", style: "cursor:pointer"}, [el("td", {text: task}), el("td", {cls: "set", text: set.replace("_", " ")})]);
+    tr.onclick = () => { ST.task = task; ST.ep = episodes[0]; writeHash(); window.scrollTo({top: 0, behavior: "smooth"}); };
+    D.runs.forEach((r, i) => {
       const td = el("td", {cls: "cell"});
-      m.forEach((x, j) => { td.append(el("span", {cls: x ? (x.success ? "ok" : "no") : "na", text: x ? (x.success ? "✓" : "✗") : "·",
-        title: x ? `episode ${episodes[j]}: ${x.success ? "success" : x.end} · ${x.turns_n} turns · ${x.steps} steps` : "not finished"}), " ");
-        if (x) { tot[i][0] += x.success ? 1 : 0; tot[i][1] += 1; } });
-      td.onclick = () => { location.hash = encodeURIComponent(task); };
+      for (const e of episodes) { const x = get(r.key, task, e);
+        td.append(el("span", {cls: x ? (x.success ? "ok" : "no") : "na", text: mark(x), title: x ? `episode ${e}: ${x.success ? "success" : x.end}` : "not finished yet"}), " ");
+        if (x) { tot[i][0] += x.success ? 1 : 0; tot[i][1] += 1; } }
       tr.append(td);
     });
     tb.append(tr);
   }
-  const foot = el("tr", {}, [el("td", {text: "success (shown rows)"}), el("td")]);
+  const foot = el("tr", {}, [el("td", {text: "success (rows shown)"}), el("td")]);
   for (const [s, n] of tot) foot.append(el("td", {text: n ? `${pct(s / n)} (${s}/${n})` : "–"}));
   tb.append(foot);
 }
 
-function view() {
-  if (!SEL) return;
-  const box = document.getElementById("view"); box.replaceChildren();
-  const head = document.getElementById("vhead"); head.replaceChildren();
-  head.append(el("b", {text: SEL.task}), "  episode ");
-  for (const e of SEL.episodes) head.append(el("button", {type: "button", text: String(e), style: e === SEL.ep ? "font-weight:700" : "",
-    onclick: () => { location.hash = encodeURIComponent(SEL.task) + "/" + e; }}), " ");
-  const any = D.runs.map(r => get(r, SEL.task, SEL.ep)).find(Boolean);
-  if (any) head.append(el("div", {cls: "note", text: "instruction: " + (any.instruction || "")}));
-  for (const r of D.runs) {
-    const x = get(r, SEL.task, SEL.ep), col = el("div", {cls: "col"});
-    col.append(el("h3", {}, [el("span", {text: r.label}), x ? el("span", {cls: x.success ? "ok" : "no", text: x.success ? "success" : x.end}) : el("span", {cls: "na", text: "not finished"}),
-      x ? el("span", {cls: "note", text: `${x.turns_n} turns · ${x.steps} steps`}) : null]));
-    if (!x) { box.append(col); continue; }
-    const v = x.video ? el("video", {src: x.video, controls: "", preload: "metadata", muted: ""}) : el("div", {cls: "note", text: "no clips"});
-    col.append(v);
-    const list = el("div", {cls: "turns"}), rows = [];
-    for (const t of x.turns) {
-      const row = el("div", {cls: "turn"}, [
-        el("div", {}, [el("b", {text: `${t.k}. `}), t.decision ? el("span", {cls: "tag " + t.decision, text: t.decision + (t.p != null && t.decision ? ` ${t.p.toFixed(2)}` : "")}) : null,
-          t.rule ? el("span", {cls: "tag", style: "background:var(--warn-wash)", text: "rule"}) : null, t.subgoal || "(System2's opening reply)"]),
-        el("div", {cls: "meta"}, [t.milestone ? t.milestone + " · " : "", t.steps != null ? `est ${t.est} · budget ${t.budget} · ran ${t.steps} (${t.stop}) · ` : "",
-          el("span", {cls: "j-" + t.judge, text: t.judge || ""})]),
-        t.thought ? el("div", {cls: "th", text: t.thought}) : null]);
-      if (t.dur > 0 && x.video) row.onclick = () => { v.currentTime = t.t0 + 0.01; v.play(); };
-      rows.push([t, row]); list.append(row);
-    }
-    if (x.video) v.addEventListener("timeupdate", () => {
-      for (const [t, row] of rows) row.classList.toggle("on", t.dur > 0 && v.currentTime >= t.t0 && v.currentTime < t.t0 + t.dur);
-      const on = rows.find(([t]) => t.dur > 0 && v.currentTime >= t.t0 && v.currentTime < t.t0 + t.dur);
-      if (on && !v.paused) on[1].scrollIntoView({block: "nearest"});
-    });
-    col.append(list); box.append(col);
-  }
-}
-
-const fset = document.getElementById("fset");
-for (const s of [...new Set(D.tasks.map(t => t.set))]) fset.append(el("option", {value: s, text: s.replace("_", " ")}));
-for (const id of ["fset", "ftask", "fdiff"]) document.getElementById(id).addEventListener("input", grid);
-document.getElementById("totals").textContent = `${D.runs.length} runs · the first ${D.per_task} held-out episodes of each task (the same in every run)`;
-// a link to one task: index.html#CloseToasterOvenDoor (or #Task/episode)
-function fromHash() {
-  const [task, ep] = decodeURIComponent(location.hash.slice(1)).split("/"), t = D.tasks.find(x => x.task === task);
-  if (t) { SEL = {task, episodes: t.episodes, ep: ep != null && t.episodes.includes(+ep) ? +ep : t.episodes[0]}; }
-  grid(); view();
-}
-window.addEventListener("hashchange", fromHash);
-fromHash();
+function render() { readHash(); controls(); view(); grid(); }
+$("ftask").onchange = e => { ST.task = e.target.value; ST.ep = taskOf(ST.task).episodes[0]; writeHash(); };
+$("fep").onchange = e => { ST.ep = +e.target.value; writeHash(); };
+$("fleft").onchange = e => { ST.left = e.target.value; writeHash(); };
+$("fright").onchange = e => { ST.right = e.target.value; writeHash(); };
+$("swap").onclick = () => { [ST.left, ST.right] = [ST.right, ST.left]; writeHash(); };
+for (const s of [...new Set(D.tasks.map(t => t.set))]) $("fset").append(el("option", {value: s, text: s.replace("_", " ")}));
+$("fset").oninput = grid; $("fdiff").oninput = grid;
+$("totals").textContent = `the first ${D.per_task} held-out episodes of each task, the same in every run · built ${D.built}`;
+window.addEventListener("hashchange", render);
+render();
 </script>
 </body>
 </html>
