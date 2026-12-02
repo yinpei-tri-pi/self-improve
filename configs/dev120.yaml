@@ -49,12 +49,20 @@ dashboard:
   # s3://.../self_improve/eval_s1s2/. S1 + S2: the start (S1 270k + the S2 base) and each round's pair; S1 + S2 + Harness:
   # each round's pair with Astra's takeovers. A round without a run shows as queued.
   heldout:
+    # every new-arm run below uses the per-task est rules (assets/s1_est_overrides.json, 32f78ef) unless labelled otherwise
     s1s2:
-      start: target30_1201_s2base/new
+      start: target30_1201_s2base_rules/new   # target30_1201_s2base + the 5 rule tasks rerun (scripts/s1s2eval_merge.py)
+      0: target30_1201_s1r00_s2r00/new
+      1: target30_1201_s1r01_s2r01/new
+      2: target30_1201_s1r02_s2r02/new
+      3: target30_1201_s1r03_s2r03/new
+    s1base_s2k: {}
+    s1k_s2base: {}
     s1s2h: {}
     reference:
       - {run: target30_1201_old0804/old, label: "the old S1 + S2 (S1 base + the 0804 S2, the 53.7% arm), same episodes and cluster"}
-      - {run: target30_1201_s2r00/new, label: "S1 base + S2 round 0 (S2's gain alone, S1 fixed)"}
+      - {run: target30_1201_s2base/new, label: "S1 base + S2 base before the est rules"}
+      - {run: target30_1201_s2r00/new, label: "S1 base + S2 round 0 before the est rules"}
   start:
     s2_train: {name: yinpei-sys2-si-base-qwen3vl-4b-gb192-full-zero2-11-26-13-05-59, queues: [fss-vla-p5-48xlarge-us-west-2], steps: 5830,
                note: "submitted 2026-11-26 13:06: full0804_v4 only (562,183 samples), 2 epochs = 5,830 steps (2,915 / epoch: the smallest rank's batches), LR 1e-5 (ViT 2e-6, aligner 1e-5), cosine, 3% warmup; config sys2_train_eval/scripts/sagemaker/config_si_s2_base_full0804v4_2n.yaml"}

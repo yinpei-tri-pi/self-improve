@@ -57,7 +57,7 @@ def mock_state(exp: str) -> dict:
                      "by_set": {"atomic_seen": 0.841, "composite_seen": 0.921, "pretrain_atomic": 0.951, "pretrain_composite": 0.879},
                      "s1_step_share": 0.843, "turns_mean": 18.3, "prompt_tokens_mean": 566688, "cached_frac": 0.886,
                      "episode_minutes": 3.5, "nodes": 16, "hours": 1.61, "started": "2026-11-24 20:14", "finished": "2026-11-24 21:51",
-                     "perturb": "off (recorded starts)", "uri": f"{it(0)}/rollout/", "site": "../debug_si_sub50/index.html"},
+                     "perturb": "off", "uri": f"{it(0)}/rollout/", "site": "../debug_si_sub50/index.html"},
          "preprocess": {"status": "done", "finished": "2026-11-25 10:31",
                         "s1": {"spans": 17246, "samples": 945469, "shards": 462, "size_gb": 134.2, "episodes_used": 1355,
                                "recovery_spans": 737, "uri": f"{it(0)}/s1_training_shard/"},
@@ -389,7 +389,7 @@ def live_state(config: str) -> dict:
     n_target = sum(sets.get(t) in ("atomic_seen", "composite_seen") for t in tasks)
     t = cfg["train"]
     iters, trends = [], {"iterations": [], "rollout_success": [], "s1_step_share": [], "eval_success": [],
-                         "eval_s1s2h_success": [], "s1_decided_s1s2": [], "s1_decided_s1s2h": [],
+                         "eval_s1s2h_success": [], "eval_s1base_s2k_success": [], "eval_s1k_s2base_success": [], "s1_decided_s1s2": [], "s1_decided_s1s2h": [],
                          "api_cost_usd": []}
     now_running = []
     for k in range(max(cfg.iterations, SHOW_ROUNDS)):
@@ -547,6 +547,14 @@ def live_state(config: str) -> dict:
         ho = (cfg.get("dashboard") or {}).get("heldout") or {}
         ev = _heldout(cfg, (ho.get("s1s2") or {}).get(k), f"System1 round {k} + System2 round {k}")
         evh = _heldout(cfg, (ho.get("s1s2h") or {}).get(k), f"System1 round {k} + System2 round {k} + Astra takeovers")
+        # the other pairings of the round's checkpoints (which part of the gain is S1's, which S2's)
+        ev["variants"] = [{**_heldout(cfg, (ho.get(key) or {}).get(k), lab), "key": key, "short": short}
+                          for key, lab, short in (("s1base_s2k", f"S1 base + S2 round {k}", "S1 base + S2 k"),
+                                                  ("s1k_s2base", f"S1 round {k} + S2 base", "S1 k + S2 base"))]
+        for v in ev["variants"]:
+            if v["status"] == "running" and v.get("units"):
+                now_running.append({"k": k, "stage": "eval_s1s2", "label": v["label"],
+                                    "progress": (v.get("episodes") or 0) / v["units"], "eta": ""})
         for key2, card in (("eval_s1s2", ev), ("eval_s1s2h", evh)):
             if card["status"] == "running" and card.get("units"):
                 now_running.append({"k": k, "stage": key2, "progress": (card.get("episodes") or 0) / card["units"], "eta": ""})
@@ -554,7 +562,7 @@ def live_state(config: str) -> dict:
         for stage, d in (("rollout", rollout), ("preprocess", pre), ("s1_train", s1_train)):
             if extra.get(stage):
                 d["extra_links"] = extra[stage]
-        label = f"round {k}" + (" (recorded starts)" if eps and not pert else "")
+        label = f"round {k}"
         iters.append({"k": k, "label": label, "rollout": rollout, "preprocess": pre, "s1_train": s1_train,
                       "s2_train": s2_train, "eval_s1s2": ev, "eval_s1s2h": evh})
         trends["iterations"].append(f"round {k}")
@@ -562,6 +570,8 @@ def live_state(config: str) -> dict:
         trends["s1_step_share"].append(prog.get("s1_step_share"))
         trends["eval_success"].append(ev.get("success"))
         trends["eval_s1s2h_success"].append(evh.get("success"))
+        for v in ev["variants"]:
+            trends.setdefault(f"eval_{v['key']}_success", []).append(v.get("success"))
         trends["s1_decided_s1s2"].append(ev.get("s1_decided"))
         trends["s1_decided_s1s2h"].append(evh.get("s1_decided"))
         trends["api_cost_usd"].append(prog.get("api_cost_usd"))

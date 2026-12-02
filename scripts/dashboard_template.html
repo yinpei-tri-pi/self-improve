@@ -235,7 +235,7 @@ function renderNow() {
 /* ---------------- the pipeline picture ---------------- */
 function renderPipe() {
   // drawn at SCALE px per unit: the labels pinned on the left, the columns (start, round 0, ...) in a strip dragged sideways
-  const SCALE = 1.1, labelW = 170, its = S.iterations, colW = 250, x0 = -10, laneH = 86, y0 = 46, bw = 214, bh = 58;
+  const SCALE = 1.1, labelW = 170, its = S.iterations, colW = 250, x0 = -10, laneH = 86, y0 = 46, bw = 214, bh = 64;
   const W = 30 + (its.length + 1) * colW, H = y0 + STAGES.length * laneH + 10;
   const host = document.getElementById("pipe"), oldScroll = host.querySelector(".pipe-scroll");
   const keep = oldScroll ? oldScroll.scrollLeft : null;
@@ -336,10 +336,13 @@ function renderPipe() {
     cornerTime(node, s, st, p);
     const kl = keyLine(key, s, k);
     node.append(svg("text", {class: "k", x: p.x + 10, y: p.y + 37, text: lab + (kl ? " · " + kl : "")}));
+    if (s.variants && s.variants.length)   // the round's other pairings, one line
+      node.append(svg("text", {class: "k", x: p.x + 10, y: p.y + 52, text: s.variants.map(v => `${v.short} ${
+        v.status === "done" ? pct(v.success) : v.status === "running" ? `${num(v.episodes)}/${num(v.units)}` : "–"}`).join(" · ")}));
     const pr = progressOf(key, s);
     if (st === "running" && pr != null) {
-      node.append(svg("rect", {class: "prog-bg", x: p.x + 10, y: p.y + 46, width: bw - 20, height: 5, rx: 2.5}));
-      node.append(svg("rect", {class: "prog", x: p.x + 10, y: p.y + 46, width: (bw - 20) * pr, height: 5, rx: 2.5}));
+      node.append(svg("rect", {class: "prog-bg", x: p.x + 10, y: p.y + 56, width: bw - 20, height: 4, rx: 2}));
+      node.append(svg("rect", {class: "prog", x: p.x + 10, y: p.y + 56, width: (bw - 20) * pr, height: 4, rx: 2}));
     }
     const go = () => { SEL = k; renderAll(key); };
     node.addEventListener("click", go); node.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } });
@@ -434,7 +437,9 @@ function renderTrends() {
   const refOld = (S.heldout_reference || []).find(r => (r.run || "").includes("old")) || {};
   lineChart(host, {title: "Held-out eval (the target split)", value: pct(last([st0.success].concat(t.eval_success))), xs: hx,
     categorical: true, series: [{name: "S1 + S2", values: [st0.success].concat(t.eval_success), color: "var(--s1)"},
-                                {name: "S1 + S2 + Harness", values: [null].concat(t.eval_s1s2h_success), color: "var(--s2)"}],
+                                {name: "S1 + S2 + Harness", values: [null].concat(t.eval_s1s2h_success), color: "var(--s2)"},
+                                {name: "S1 base + S2 k", values: [null].concat(t.eval_s1base_s2k_success || []), color: "var(--muted)"},
+                                {name: "S1 k + S2 base", values: [null].concat(t.eval_s1k_s2base_success || []), color: "var(--s3)"}],
     yfmt: v => pct(v, 0), ymin: 0.3, ymax: 1,
     ref: refOld.success != null ? {value: refOld.success, label: "old S1+S2 " + pct(refOld.success, 1)}
                                 : {value: S.baseline.success, label: "53.7% run " + pct(S.baseline.success, 1)}});
@@ -570,7 +575,11 @@ function renderDetail(focus) {
     for (const r of S.heldout_reference || []) box.append(stageCard("eval_s1s2", "Reference: " + r.label, r, S.start));
   } else {
     const it = S.iterations.find(x => x.k === SEL) || S.iterations[0];
-    for (const [key, name] of STAGES) box.append(stageCard(key, name, it[key], it));
+    for (const [key, name] of STAGES) {
+      box.append(stageCard(key, name, it[key], it));
+      for (const v of (key === "eval_s1s2" && it[key] && it[key].variants) || [])
+        box.append(stageCard("eval_s1s2", "Held-out " + v.label, v, it));
+    }
   }
   if (focus) { const c = document.getElementById("stage-" + focus); if (c) { c.classList.add("flash"); c.scrollIntoView({behavior: "smooth", block: "nearest"}); setTimeout(() => c.classList.remove("flash"), 1400); } }
 }
