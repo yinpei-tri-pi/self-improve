@@ -1,0 +1,113 @@
+{
+ "_about": "System1's estimated length per (task, step type) where the old S2 (0804) clearly used another value than the step table: its usual estimate for that step type on that task (from its own predictions on the target split, not from which episodes succeeded). Only seen tasks where S1 base + S2 base lost >= 10 points to the old S2 (target30_1201); composite_unseen never.",
+ "tasks": {
+  "StoreLeftoversInBowl": {
+   "go": {
+    "est_length": 125,
+    "old_s2_share": 0.47,
+    "n": 30,
+    "table": 50
+   }
+  },
+  "GetToastedBread": {
+   "push": {
+    "est_length": 75,
+    "old_s2_share": 0.47,
+    "n": 30,
+    "table": 50
+   },
+   "lift": {
+    "est_length": 125,
+    "old_s2_share": 0.9,
+    "n": 29,
+    "table": 50
+   },
+   "search": {
+    "est_length": 250,
+    "old_s2_share": 0.77,
+    "n": 30,
+    "table": 100
+   },
+   "move": {
+    "est_length": 600,
+    "old_s2_share": 0.46,
+    "n": 24,
+    "table": 50
+   }
+  },
+  "SetUpCuttingStation": {
+   "adjust": {
+    "est_length": 100,
+    "old_s2_share": 1.0,
+    "n": 22,
+    "table": 50
+   },
+   "reach": {
+    "est_length": 100,
+    "old_s2_share": 0.59,
+    "n": 118,
+    "table": 75
+   },
+   "pull": {
+    "est_length": 50,
+    "old_s2_share": 0.89,
+    "n": 27,
+    "table": 100
+   },
+   "reposition": {
+    "est_length": 100,
+    "old_s2_share": 0.62,
+    "n": 13,
+    "table": 50
+   }
+  },
+  "SearingMeat": {
+   "pull": {
+    "est_length": 200,
+    "old_s2_share": 0.76,
+    "n": 37,
+    "table": 100
+   },
+   "carry": {
+    "est_length": 100,
+    "old_s2_share": 0.4,
+    "n": 60,
+    "table": 50
+   },
+   "turn": {
+    "est_length": 75,
+    "old_s2_share": 0.67,
+    "n": 72,
+    "table": 50
+   }
+  },
+  "TurnOnMicrowave": {
+   "reach": {
+    "est_length": 100,
+    "old_s2_share": 0.65,
+    "n": 46,
+    "table": 75
+   },
+   "press": {
+    "est_length": 75,
+    "old_s2_share": 1.0,
+    "n": 48,
+    "table": 50
+   }
+  },
+  "PackIdenticalLunches": {
+   "reach": {
+    "est_length": 125,
+    "old_s2_share": 0.52,
+    "n": 242,
+    "table": 75
+   },
+   "search": {
+    "est_length": 50,
+    "old_s2_share": 0.69,
+    "n": 190,
+    "table": 100
+   }
+  }
+ }
+}

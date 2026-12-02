@@ -119,7 +119,7 @@ def run_episode(lerobot_dir: Path, ep_index: int, s1_client, s2_client, out_dir:
             held = steer.held()
             if held:  # a rule borrowed the last turn: its held subgoal runs now, System2 is not asked
                 subgoal, milestone, decision = held["subgoal"], conv.current_milestone, None
-                sz = ST.pick(subgoal, step_table, est_source, cap=cap)
+                sz = ST.pick(subgoal, step_table, est_source, cap=cap, task=task)
                 est = int(held.get("est") or sz["est_length"])
                 rr = {"skip_s1": False, "force_steps": 0, "stop_episode": False, "interventions": [],
                       "plan": plan_text(conv, milestone, subgoal)}
@@ -131,7 +131,7 @@ def run_episode(lerobot_dir: Path, ep_index: int, s1_client, s2_client, out_dir:
                 conv.observe(reply)
                 judge, subgoal = reply["judge"], reply.get("subgoal") or ""
                 milestone, decision = reply.get("milestone") or conv.current_milestone, reply.get("decision")
-                sz = ST.pick(subgoal or "-", step_table, est_source, cap=cap)
+                sz = ST.pick(subgoal or "-", step_table, est_source, cap=cap, task=task)
                 rr = steer.apply(conv, judge=judge, milestone=milestone, subgoal=subgoal, est=sz["est_length"], turn=k)
                 if judge in ("task_finish", "task_failed") and not rr.get("suppress_task_finish"):
                     term = f"s2_{judge}"
@@ -154,7 +154,7 @@ def run_episode(lerobot_dir: Path, ep_index: int, s1_client, s2_client, out_dir:
                     continue
                 if rr.get("requery_s2"):
                     rec["requery_s2_ignored"] = True  # the new System2 never sees the rules' plan: same answer
-                sz = ST.pick(subgoal, step_table, est_source, cap=cap)
+                sz = ST.pick(subgoal, step_table, est_source, cap=cap, task=task)
             skips = 0
             by = "agent" if (mode == "s1s2h" and decision == "expert" and expert_fn is not None) else "s1"
             step = conv.add_step(milestone, subgoal, by, decision)
@@ -183,7 +183,7 @@ def run_episode(lerobot_dir: Path, ep_index: int, s1_client, s2_client, out_dir:
             last_cmd_grip = float(roll.get("last_cmd_grip", last_cmd_grip))
             env_success = bool(env._check_success())
             rec.update(subgoal=subgoal, s2_subgoal=reply.get("subgoal") if not held else None, milestone=step.milestone,
-                       decision=decision, executed_by=by, est_length=est, budget=budget, step_type=sz["type"],
+                       decision=decision, executed_by=by, est_length=est, budget=budget, step_type=sz["type"], est_rule=sz.get("rule") if est == sz["est_length"] else None,
                        force_steps=force, gripper_pin=pin or None, interventions=rr.get("interventions") or [],
                        n_steps=n, stop_reason=roll.get("stop_reason"), steps_used=steps_used, env_success=env_success)
             if env_success:

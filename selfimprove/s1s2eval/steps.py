@@ -101,9 +101,35 @@ def for_subgoal_s1est(subgoal: str, cap: int = 400) -> dict:
             "median": None, "p90": None}
 
 
-def pick(subgoal: str, table: dict, source: str = "table", cap: int = 400) -> dict:
-    """The estimate for a subgoal from ``source``: 'table' (the step table: per step type) or 's1est' (per subgoal)."""
-    return for_subgoal_s1est(subgoal, cap) if source == "s1est" else for_subgoal(subgoal, table, cap)
+# -- per-task rules on top of the step table (assets/s1_est_overrides.json) ----------------------------------------
+OVERRIDES = TABLE.parent / "s1_est_overrides.json"
+_OVR: dict | None = None
+
+
+def override(task: str | None, subgoal: str) -> int | None:
+    """The rule's est_length for (task, step type), or None. The rules: the old System2's usual estimate for that
+    step type on that task, only where the table's differed and the task lost to the old pipeline (seen tasks)."""
+    global _OVR
+    if _OVR is None:
+        _OVR = json.loads(OVERRIDES.read_text()).get("tasks", {}) if OVERRIDES.exists() else {}
+    if not task or task not in _OVR:
+        return None
+    from ..data.s1_select import primitive
+
+    rule = _OVR[task].get(primitive(subgoal))
+    return int(rule["est_length"]) if rule else None
+
+
+def pick(subgoal: str, table: dict, source: str = "table", cap: int = 400, task: str | None = None) -> dict:
+    """The estimate for a subgoal from ``source``: 'table' (the step table: per step type, with the per-task rules
+    of ``s1_est_overrides.json`` when ``task`` is given) or 's1est' (per subgoal)."""
+    if source == "s1est":
+        return for_subgoal_s1est(subgoal, cap)
+    out = for_subgoal(subgoal, table, cap)
+    est = override(task, subgoal)
+    if est is not None:
+        out.update(est_length=est, budget=int(min(cap, max(2 * est, int(out["p90"])))), rule=f"{task}:{out['type']}")
+    return out
 
 
 if __name__ == "__main__":
