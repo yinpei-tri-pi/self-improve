@@ -157,8 +157,11 @@ const STAGES = [
   ["s2_train", "System2 training", "optional, for eval"],
   ["eval_s1s2", "Held-out S1 + S2", "System1 k + System2 k"],
   ["eval_s1s2h", "Held-out S1 + S2 + Harness", "+ Astra takeovers"],
+  ["eval_s1k_s2base", "Held-out S1 k + S2 base", "S2 frozen: S1's change"],
+  ["eval_s1base_s2k", "Held-out S1 base + S2 k", "S1 frozen: S2's change"],
+  ["eval_s1k_s2old", "Held-out S1 k + old S2", "the 0804 S2, old pipeline"],
 ];
-const EVALS = ["eval_s1s2", "eval_s1s2h"];
+const EVALS = ["eval_s1s2", "eval_s1s2h", "eval_s1k_s2base", "eval_s1base_s2k", "eval_s1k_s2old"];
 const STATUS = {done: ["✓", "done"], running: ["●", "running"], waiting: ["⏸", "waiting"],
                 queued: ["○", "queued"], failed: ["✕", "failed"]};
 let S = STATE0, SEL = null;
@@ -198,7 +201,7 @@ function keyLine(stage, s, k) {
   if (stage === "preprocess") return st === "done" ? `S1 ${(s.s1.samples / 1e3).toFixed(0)}k · S2 ${(s.s2.rows / 1e3).toFixed(1)}k samples` : "after the rollout";
   if (stage === "s1_train" || stage === "s2_train") return st === "running" || st === "done" ? `${num(s.step)}/${num(s.steps)} steps` : s.steps ? `${num(s.steps)} steps` : "";
   if (EVALS.includes(stage)) return st === "done" ? `${pct(s.success)} · S1 decided ${pct(s.s1_decided, 0)}`
-    : st === "running" ? `${num(s.episodes)}/${num(s.units)} eps · ${pct(s.success)}` : "needs System1 k + System2 k";
+    : st === "running" ? `${num(s.episodes)}/${num(s.units)} eps · ${pct(s.success)}` : st === "waiting" ? "submitted, waits for nodes" : "not submitted";
   return "";
 }
 
@@ -307,14 +310,17 @@ function renderPipe() {
   { const [ax, ay] = center("start", 3, "bottom"), [bx, by] = center("start", 4, "top");
     edge(`M${ax},${ay} L${bx},${by - 2}`, (ST.eval_s1s2 || {}).status || "queued", (ST.s2_train || {}).status || "queued"); }
   for (const [i, key, name, s0] of [[2, "s1", "S1 base", ST.s1], [3, "s2_train", "S2 base", ST.s2_train],
-                                    [4, "eval_s1s2", "Held-out S1 + S2", ST.eval_s1s2]]) {
+                                    [4, "eval_s1s2", "Held-out S1 + S2", ST.eval_s1s2],
+                                    [6, "eval_s1k_s2base", "S1 base + S2 base", ST.eval_s1k_s2base],
+                                    [7, "eval_s1base_s2k", "S1 base + S2 base", ST.eval_s1base_s2k],
+                                    [8, "eval_s1k_s2old", "S1 base + old S2", ST.eval_s1k_s2old]]) {
     const s = s0 || {status: "queued"}, p = pos("start", i), st = s.status || "queued", [ic, lab] = STATUS[st] || ["?", st];
     const node = svg("g", {class: "node " + st, tabindex: 0, role: "button", "aria-label": `start ${name}: ${lab}`});
     node.append(svg("title", {text: `start · ${name}: ${lab}`}));
     node.append(svg("rect", {class: "box", x: p.x, y: p.y, width: bw, height: bh, rx: 8}));
     node.append(svg("text", {class: "t", x: p.x + 10, y: p.y + 19, text: `${ic}  ${name}`}));
     cornerTime(node, s, st, p);
-    const kl = key === "s1" ? "S1 base (270k)" : key === "eval_s1s2" ? keyLine("eval_s1s2", s, 0)
+    const kl = key === "s1" ? "S1 base (270k)" : EVALS.includes(key) ? keyLine(key, s, 0)
       : keyLine("s2_train", s, 0) || "old set, 2 epochs";
     node.append(svg("text", {class: "k", x: p.x + 10, y: p.y + 37, text: lab + " · " + kl}));
     const pr = key === "s1" ? null : progressOf(key, s);
@@ -336,9 +342,6 @@ function renderPipe() {
     cornerTime(node, s, st, p);
     const kl = keyLine(key, s, k);
     node.append(svg("text", {class: "k", x: p.x + 10, y: p.y + 37, text: lab + (kl ? " · " + kl : "")}));
-    if (s.variants && s.variants.length)   // the round's other pairings, one line
-      node.append(svg("text", {class: "k", x: p.x + 10, y: p.y + 52, text: s.variants.map(v => `${v.short} ${
-        v.status === "done" ? pct(v.success) : v.status === "running" ? `${num(v.episodes)}/${num(v.units)}` : "–"}`).join(" · ")}));
     const pr = progressOf(key, s);
     if (st === "running" && pr != null) {
       node.append(svg("rect", {class: "prog-bg", x: p.x + 10, y: p.y + 56, width: bw - 20, height: 4, rx: 2}));
@@ -438,8 +441,9 @@ function renderTrends() {
   lineChart(host, {title: "Held-out eval (the target split)", value: pct(last([st0.success].concat(t.eval_success))), xs: hx,
     categorical: true, series: [{name: "S1 + S2", values: [st0.success].concat(t.eval_success), color: "var(--s1)"},
                                 {name: "S1 + S2 + Harness", values: [null].concat(t.eval_s1s2h_success), color: "var(--s2)"},
-                                {name: "S1 base + S2 k", values: [null].concat(t.eval_s1base_s2k_success || []), color: "var(--muted)"},
-                                {name: "S1 k + S2 base", values: [null].concat(t.eval_s1k_s2base_success || []), color: "var(--s3)"}],
+                                {name: "S1 base + S2 k", values: [st0.success].concat(t.eval_s1base_s2k_success || []), color: "var(--muted)"},
+                                {name: "S1 k + S2 base", values: [st0.success].concat(t.eval_s1k_s2base_success || []), color: "var(--s3)"},
+                                {name: "S1 k + old S2", values: [((S.start || {}).eval_s1k_s2old || {}).success].concat(t.eval_s1k_s2old_success || []), color: "var(--ink2)"}],
     yfmt: v => pct(v, 0), ymin: 0.3, ymax: 1,
     ref: refOld.success != null ? {value: refOld.success, label: "old S1+S2 " + pct(refOld.success, 1)}
                                 : {value: S.baseline.success, label: "53.7% run " + pct(S.baseline.success, 1)}});
@@ -575,11 +579,7 @@ function renderDetail(focus) {
     for (const r of S.heldout_reference || []) box.append(stageCard("eval_s1s2", "Reference: " + r.label, r, S.start));
   } else {
     const it = S.iterations.find(x => x.k === SEL) || S.iterations[0];
-    for (const [key, name] of STAGES) {
-      box.append(stageCard(key, name, it[key], it));
-      for (const v of (key === "eval_s1s2" && it[key] && it[key].variants) || [])
-        box.append(stageCard("eval_s1s2", "Held-out " + v.label, v, it));
-    }
+    for (const [key, name] of STAGES) box.append(stageCard(key, name, it[key], it));
   }
   if (focus) { const c = document.getElementById("stage-" + focus); if (c) { c.classList.add("flash"); c.scrollIntoView({behavior: "smooth", block: "nearest"}); setTimeout(() => c.classList.remove("flash"), 1400); } }
 }

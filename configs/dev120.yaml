@@ -57,8 +57,12 @@ dashboard:
       2: target30_1201_s1r02_s2r02/new
       3: target30_1201_s1r03_s2r03/new
       4: target30_1201_s1r04_s2r04/new
-    s1base_s2k: {}
-    s1k_s2base: {}
+    s1base_s2k: {0: target30_1201_s1base_s2r00_rules/new, 1: target30_1201_s1base_s2r01/new, 2: target30_1201_s1base_s2r02/new,
+                 3: target30_1201_s1base_s2r03/new, 4: target30_1201_s1base_s2r04/new}   # 0: target30_1201_s2r00 + the 5 rule tasks rerun
+    s1k_s2base: {0: target30_1201_s1r00_s2base/new, 1: target30_1201_s1r01_s2base/new, 2: target30_1201_s1r02_s2base/new,
+                 3: target30_1201_s1r03_s2base/new, 4: target30_1201_s1r04_s2base/new}
+    s1k_s2old: {start: target30_1201_old0804/old, 0: target30_1201_s1r00_s2old/old, 1: target30_1201_s1r01_s2old/old,
+                2: target30_1201_s1r02_s2old/old, 3: target30_1201_s1r03_s2old/old, 4: target30_1201_s1r04_s2old/old}
     s1s2h: {}
     reference:
       - {run: target30_1201_old0804/old, label: "the old S1 + S2 (S1 base + the 0804 S2, the 53.7% arm), same episodes and cluster"}

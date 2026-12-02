@@ -151,6 +151,12 @@ _TERMINAL = ("SUCCEEDED", "FAILED")
 EVAL_ROOT = "s3://tri-ml-datasets-uw2/yinpeidai/self_improve/eval_s1s2"
 
 
+def DIAG_LANES(k):
+    """The frozen pairings of round k: (config key under dashboard.heldout, label)."""
+    return (("s1k_s2base", f"S1 round {k} + S2 base (S2 frozen)"), ("s1base_s2k", f"S1 base + S2 round {k} (S1 frozen)"),
+            ("s1k_s2old", f"S1 round {k} + the old 0804 S2 (old pipeline)"))
+
+
 def _heldout(cfg, ref: str | None, label: str) -> dict:
     """A held-out eval run of selfimprove.s1s2eval (``<run>/<arm>`` under EVAL_ROOT): status, success, per set, the
     S1 / S2 it used, and System2's decisions (the share it gave System1, counted once when the run is done)."""
@@ -389,7 +395,7 @@ def live_state(config: str) -> dict:
     n_target = sum(sets.get(t) in ("atomic_seen", "composite_seen") for t in tasks)
     t = cfg["train"]
     iters, trends = [], {"iterations": [], "rollout_success": [], "s1_step_share": [], "eval_success": [],
-                         "eval_s1s2h_success": [], "eval_s1base_s2k_success": [], "eval_s1k_s2base_success": [], "s1_decided_s1s2": [], "s1_decided_s1s2h": [],
+                         "eval_s1s2h_success": [], "eval_s1base_s2k_success": [], "eval_s1k_s2base_success": [], "eval_s1k_s2old_success": [], "s1_decided_s1s2": [], "s1_decided_s1s2h": [],
                          "api_cost_usd": []}
     now_running = []
     for k in range(max(cfg.iterations, SHOW_ROUNDS)):
@@ -547,15 +553,10 @@ def live_state(config: str) -> dict:
         ho = (cfg.get("dashboard") or {}).get("heldout") or {}
         ev = _heldout(cfg, (ho.get("s1s2") or {}).get(k), f"System1 round {k} + System2 round {k}")
         evh = _heldout(cfg, (ho.get("s1s2h") or {}).get(k), f"System1 round {k} + System2 round {k} + Astra takeovers")
-        # the other pairings of the round's checkpoints (which part of the gain is S1's, which S2's)
-        ev["variants"] = [{**_heldout(cfg, (ho.get(key) or {}).get(k), lab), "key": key, "short": short}
-                          for key, lab, short in (("s1base_s2k", f"S1 base + S2 round {k}", "S1 base + S2 k"),
-                                                  ("s1k_s2base", f"S1 round {k} + S2 base", "S1 k + S2 base"))]
-        for v in ev["variants"]:
-            if v["status"] == "running" and v.get("units"):
-                now_running.append({"k": k, "stage": "eval_s1s2", "label": v["label"],
-                                    "progress": (v.get("episodes") or 0) / v["units"], "eta": ""})
-        for key2, card in (("eval_s1s2", ev), ("eval_s1s2h", evh)):
+        # the frozen pairings (which part of a change is S1's, which S2's): one lane each
+        diag = {f"eval_{key}": _heldout(cfg, (ho.get(key) or {}).get(k), lab)
+                for key, lab in DIAG_LANES(k)}
+        for key2, card in (("eval_s1s2", ev), ("eval_s1s2h", evh), *diag.items()):
             if card["status"] == "running" and card.get("units"):
                 now_running.append({"k": k, "stage": key2, "progress": (card.get("episodes") or 0) / card["units"], "eta": ""})
         extra = ((cfg.get("dashboard") or {}).get("links") or {}).get(k) or ((cfg.get("dashboard") or {}).get("links") or {}).get(str(k)) or {}
@@ -564,14 +565,14 @@ def live_state(config: str) -> dict:
                 d["extra_links"] = extra[stage]
         label = f"round {k}"
         iters.append({"k": k, "label": label, "rollout": rollout, "preprocess": pre, "s1_train": s1_train,
-                      "s2_train": s2_train, "eval_s1s2": ev, "eval_s1s2h": evh})
+                      "s2_train": s2_train, "eval_s1s2": ev, "eval_s1s2h": evh, **diag})
         trends["iterations"].append(f"round {k}")
         trends["rollout_success"].append(prog.get("success_rate"))
         trends["s1_step_share"].append(prog.get("s1_step_share"))
         trends["eval_success"].append(ev.get("success"))
         trends["eval_s1s2h_success"].append(evh.get("success"))
-        for v in ev["variants"]:
-            trends.setdefault(f"eval_{v['key']}_success", []).append(v.get("success"))
+        for key2, card in diag.items():
+            trends.setdefault(f"{key2}_success", []).append(card.get("success"))
         trends["s1_decided_s1s2"].append(ev.get("s1_decided"))
         trends["s1_decided_s1s2h"].append(evh.get("s1_decided"))
         trends["api_cost_usd"].append(prog.get("api_cost_usd"))
@@ -589,7 +590,8 @@ def live_state(config: str) -> dict:
     start_s2 = _s2_tracked(cfg, start_s2, ((cfg.get("dashboard") or {}).get("start") or {}).get("s2_train"), now_running, "start")
     _durations(start_s2)
     for it in iters:
-        for key in ("rollout", "preprocess", "s1_train", "s2_train", "eval_s1s2", "eval_s1s2h"):
+        for key in ("rollout", "preprocess", "s1_train", "s2_train", "eval_s1s2", "eval_s1s2h",
+                    *(f"eval_{x}" for x, _ in DIAG_LANES(0))):
             _durations(it.get(key) or {})
     ho = (cfg.get("dashboard") or {}).get("heldout") or {}
     start_eval = _heldout(cfg, (ho.get("s1s2") or {}).get("start"), "S1 base (270k) + S2 base")
@@ -600,7 +602,10 @@ def live_state(config: str) -> dict:
             for x in (ho.get("reference") or [])]
     start = {"k": "start", "label": "start",
              "s1": {"status": "done", "ckpt": cfg["start"]["s1_ckpt"], "note": "S1 base: the 270k openpi checkpoint (round 0's rollout System1)"},
-             "s2_train": start_s2, "eval_s1s2": start_eval}
+             "s2_train": start_s2, "eval_s1s2": start_eval,
+             "eval_s1k_s2base": {**start_eval, "label": "S1 base + S2 base"},
+             "eval_s1base_s2k": {**start_eval, "label": "S1 base + S2 base"},
+             "eval_s1k_s2old": {**_heldout(cfg, (ho.get("s1k_s2old") or {}).get("start"), "S1 base + the old 0804 S2")}}
     nxt = next((f"{it['label']}: {s}" for it in iters for s in ("rollout", "preprocess", "s1_train")
                 if it[s]["status"] in ("waiting", "queued")), "all rounds done")
     base = cfg["eval"].get("baseline") or {}
