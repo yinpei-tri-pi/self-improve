@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Held-out S1 + S2 videos</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f7; --surface: #fcfcfb; --ink: #0b0b0b; --ink2: #52514e; --muted: #898781;
+  --grid: #e1e0d9; --axis: #c3c2b7; --ring: rgba(11,11,11,0.10);
+  --s1: #2a78d6; --s2: #eb6834; --good: #0ca30c; --critical: #d03b3b; --warn-wash: rgba(250,178,25,0.14);
+  --good-wash: rgba(12,163,12,0.10); --bad-wash: rgba(208,59,59,0.10); --run-wash: rgba(42,120,214,0.12);
+}
+@media (prefers-color-scheme: dark) {
+  :root { color-scheme: dark; --page: #0d0d0d; --surface: #1a1a19; --ink: #f0efec; --ink2: #c3c2b7; --grid: #2c2c2a;
+          --axis: #383835; --ring: rgba(255,255,255,0.10); --s1: #3987e5; --s2: #d95926; --run-wash: rgba(57,135,229,0.18); }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { padding: 16px 24px 6px; display: flex; gap: 14px; align-items: baseline; flex-wrap: wrap; }
+header h1 { font-size: 20px; margin: 0; } .sub { color: var(--ink2); font-size: 13px; }
+main { padding: 0 24px 40px; }
+.card { background: var(--surface); border: 1px solid var(--ring); border-radius: 10px; padding: 12px 14px; margin-bottom: 14px; overflow-x: auto; }
+table { border-collapse: collapse; font-size: 13px; }
+th, td { padding: 4px 8px; border-bottom: 1px solid var(--grid); text-align: left; white-space: nowrap; }
+th { color: var(--ink2); font-weight: 600; position: sticky; top: 0; background: var(--surface); }
+td.cell { cursor: pointer; font-variant-numeric: tabular-nums; }
+td.cell:hover, tr.sel td { background: var(--run-wash); }
+.ok { color: var(--good); font-weight: 700; } .no { color: var(--critical); font-weight: 700; } .na { color: var(--muted); }
+.set { color: var(--muted); font-size: 12px; }
+.filters { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+select, input { font: inherit; padding: 2px 6px; background: var(--surface); color: var(--ink); border: 1px solid var(--axis); border-radius: 6px; }
+#view { display: grid; grid-template-columns: repeat(auto-fill, minmax(560px, 1fr)); gap: 12px; }
+.col { border: 1px solid var(--ring); border-radius: 8px; padding: 8px; background: var(--page); min-width: 0; }
+.col h3 { margin: 0 0 4px; font-size: 14px; display: flex; gap: 8px; align-items: baseline; }
+.col video { width: 100%; background: #000; border-radius: 4px; }
+.turns { max-height: 340px; overflow-y: auto; font-size: 12px; margin-top: 6px; }
+.turn { padding: 3px 6px; border-left: 3px solid transparent; cursor: pointer; border-radius: 3px; }
+.turn.on { background: var(--run-wash); border-left-color: var(--s1); }
+.turn .meta { color: var(--ink2); } .turn .th { color: var(--muted); white-space: normal; }
+.tag { display: inline-block; padding: 0 5px; border-radius: 4px; font-size: 11px; margin-right: 3px; }
+.expert { background: rgba(235,104,52,0.16); color: var(--s2); } .model { background: rgba(42,120,214,0.14); color: var(--s1); }
+.j-subgoal_complete, .j-success { color: var(--good); } .j-subgoal_failed, .j-task_failed { color: var(--critical); }
+.note { color: var(--ink2); font-size: 12.5px; }
+</style>
+</head>
+<body>
+<header><h1>Held-out S1 + S2 · episode videos</h1>
+  <span class="sub">target split (kitchens never in the rollouts) · each video is the turns' clips joined: what System2 saw (every 5th control step at 4 fps; left, right and wrist cameras)</span></header>
+<main>
+  <div class="card">
+    <div class="filters">
+      <label>set <select id="fset"><option value="">all</option></select></label>
+      <label>task <input id="ftask" placeholder="filter" size="18"></label>
+      <label><input type="checkbox" id="fdiff"> only tasks where the runs differ</label>
+      <span class="note" id="totals"></span>
+    </div>
+    <div style="max-height: 46vh; overflow: auto"><table id="grid"></table></div>
+  </div>
+  <div class="card"><div class="note" id="vhead">Click a cell: that task's episode in every run, side by side.</div><div id="view"></div></div>
+</main>
+<script>
+const D = /*DATA*/null;
+const el = (t, a = {}, kids = []) => { const e = document.createElement(t);
+  for (const [k, v] of Object.entries(a)) { if (k === "text") e.textContent = v; else if (k === "cls") e.className = v; else if (k.startsWith("on")) e[k] = v; else e.setAttribute(k, v); }
+  for (const c of [].concat(kids)) if (c != null) e.append(c); return e; };
+const get = (r, t, e) => D.ep[`${r.key}|${t}|${e}`];
+const pct = v => v == null ? "–" : (100 * v).toFixed(0) + "%";
+let SEL = null;
+
+function grid() {
+  const fs = document.getElementById("fset").value, ft = document.getElementById("ftask").value.toLowerCase(),
+        fd = document.getElementById("fdiff").checked;
+  const tb = document.getElementById("grid"); tb.replaceChildren();
+  const head = el("tr", {}, [el("th", {text: "task"}), el("th", {text: "set"})]);
+  for (const r of D.runs) head.append(el("th", {text: r.label}));
+  tb.append(head);
+  const tot = D.runs.map(() => [0, 0]);
+  for (const {task, set, episodes} of D.tasks) {
+    if (fs && set !== fs) continue;
+    if (ft && !task.toLowerCase().includes(ft)) continue;
+    const marks = D.runs.map(r => episodes.map(e => get(r, task, e)));
+    if (fd) { const sig = marks.map(m => m.map(x => x ? (x.success ? 1 : 0) : "-").join("")); if (new Set(sig).size < 2) continue; }
+    const tr = el("tr", {cls: SEL && SEL.task === task ? "sel" : ""}, [el("td", {text: task}), el("td", {cls: "set", text: set.replace("_", " ")})]);
+    marks.forEach((m, i) => {
+      const td = el("td", {cls: "cell"});
+      m.forEach((x, j) => { td.append(el("span", {cls: x ? (x.success ? "ok" : "no") : "na", text: x ? (x.success ? "✓" : "✗") : "·",
+        title: x ? `episode ${episodes[j]}: ${x.success ? "success" : x.end} · ${x.turns_n} turns · ${x.steps} steps` : "not finished"}), " ");
+        if (x) { tot[i][0] += x.success ? 1 : 0; tot[i][1] += 1; } });
+      td.onclick = () => { location.hash = encodeURIComponent(task); };
+      tr.append(td);
+    });
+    tb.append(tr);
+  }
+  const foot = el("tr", {}, [el("td", {text: "success (shown rows)"}), el("td")]);
+  for (const [s, n] of tot) foot.append(el("td", {text: n ? `${pct(s / n)} (${s}/${n})` : "–"}));
+  tb.append(foot);
+}
+
+function view() {
+  if (!SEL) return;
+  const box = document.getElementById("view"); box.replaceChildren();
+  const head = document.getElementById("vhead"); head.replaceChildren();
+  head.append(el("b", {text: SEL.task}), "  episode ");
+  for (const e of SEL.episodes) head.append(el("button", {type: "button", text: String(e), style: e === SEL.ep ? "font-weight:700" : "",
+    onclick: () => { location.hash = encodeURIComponent(SEL.task) + "/" + e; }}), " ");
+  const any = D.runs.map(r => get(r, SEL.task, SEL.ep)).find(Boolean);
+  if (any) head.append(el("div", {cls: "note", text: "instruction: " + (any.instruction || "")}));
+  for (const r of D.runs) {
+    const x = get(r, SEL.task, SEL.ep), col = el("div", {cls: "col"});
+    col.append(el("h3", {}, [el("span", {text: r.label}), x ? el("span", {cls: x.success ? "ok" : "no", text: x.success ? "success" : x.end}) : el("span", {cls: "na", text: "not finished"}),
+      x ? el("span", {cls: "note", text: `${x.turns_n} turns · ${x.steps} steps`}) : null]));
+    if (!x) { box.append(col); continue; }
+    const v = x.video ? el("video", {src: x.video, controls: "", preload: "metadata", muted: ""}) : el("div", {cls: "note", text: "no clips"});
+    col.append(v);
+    const list = el("div", {cls: "turns"}), rows = [];
+    for (const t of x.turns) {
+      const row = el("div", {cls: "turn"}, [
+        el("div", {}, [el("b", {text: `${t.k}. `}), t.decision ? el("span", {cls: "tag " + t.decision, text: t.decision + (t.p != null && t.decision ? ` ${t.p.toFixed(2)}` : "")}) : null,
+          t.rule ? el("span", {cls: "tag", style: "background:var(--warn-wash)", text: "rule"}) : null, t.subgoal || "(System2's opening reply)"]),
+        el("div", {cls: "meta"}, [t.milestone ? t.milestone + " · " : "", t.steps != null ? `est ${t.est} · budget ${t.budget} · ran ${t.steps} (${t.stop}) · ` : "",
+          el("span", {cls: "j-" + t.judge, text: t.judge || ""})]),
+        t.thought ? el("div", {cls: "th", text: t.thought}) : null]);
+      if (t.dur > 0 && x.video) row.onclick = () => { v.currentTime = t.t0 + 0.01; v.play(); };
+      rows.push([t, row]); list.append(row);
+    }
+    if (x.video) v.addEventListener("timeupdate", () => {
+      for (const [t, row] of rows) row.classList.toggle("on", t.dur > 0 && v.currentTime >= t.t0 && v.currentTime < t.t0 + t.dur);
+      const on = rows.find(([t]) => t.dur > 0 && v.currentTime >= t.t0 && v.currentTime < t.t0 + t.dur);
+      if (on && !v.paused) on[1].scrollIntoView({block: "nearest"});
+    });
+    col.append(list); box.append(col);
+  }
+}
+
+const fset = document.getElementById("fset");
+for (const s of [...new Set(D.tasks.map(t => t.set))]) fset.append(el("option", {value: s, text: s.replace("_", " ")}));
+for (const id of ["fset", "ftask", "fdiff"]) document.getElementById(id).addEventListener("input", grid);
+document.getElementById("totals").textContent = `${D.runs.length} runs · the first ${D.per_task} held-out episodes of each task (the same in every run)`;
+// a link to one task: index.html#CloseToasterOvenDoor (or #Task/episode)
+function fromHash() {
+  const [task, ep] = decodeURIComponent(location.hash.slice(1)).split("/"), t = D.tasks.find(x => x.task === task);
+  if (t) { SEL = {task, episodes: t.episodes, ep: ep != null && t.episodes.includes(+ep) ? +ep : t.episodes[0]}; }
+  grid(); view();
+}
+window.addEventListener("hashchange", fromHash);
+fromHash();
+</script>
+</body>
+</html>
