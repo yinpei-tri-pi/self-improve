@@ -56,6 +56,7 @@ dashboard:
       1: target30_1201_s1r01_s2r01/new
       2: target30_1201_s1r02_s2r02/new
       3: target30_1201_s1r03_s2r03/new
+      4: target30_1201_s1r04_s2r04/new
     s1base_s2k: {}
     s1k_s2base: {}
     s1s2h: {}
