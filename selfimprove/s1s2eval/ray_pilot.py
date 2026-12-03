@@ -191,6 +191,14 @@ class PilotNode(RolloutNode):
                         "seconds": round(time.time() - t0, 1)}
             out.update({k: summary.get(k) for k in ("success", "end", "takeovers", "takeover_steps", "s2_turns",
                                                     "tokens", "decisions", "step", "step_limit", "error")})
+            try:   # System2's decisions from its replies (a takeover turn records none of its own)
+                pj = json.loads((record / "pilot.json").read_text())
+                words = [((t.get("parsed") or {}).get("decision") or "").lower() for t in pj.get("turns") or []]
+                out["decisions"] = {d: sum(w == d for w in words) for d in ("model", "expert")}
+                (record / "result.json").write_text(json.dumps({**json.loads((record / "result.json").read_text()),
+                                                                "decisions": out["decisions"]}, indent=1))
+            except Exception:  # noqa: BLE001
+                pass
             out["status"] = "error" if summary.get("error") else "ok"
             if summary.get("error"):
                 print(f"{task} e{episode} {setting}: {summary['error']}", flush=True)
