@@ -156,6 +156,8 @@ class PilotNode(RolloutNode):
         p = self.paths
         try:
             slot.ensure()
+            if setting.get("hexashell"):   # plain HexaShell: Astra plans the episode, System1 runs its steps (no System2)
+                return self._run_hexashell(slot, task, int(episode), out, t0, upload_uri)
             run_dir = self.dir / "pilot" / f"{task}_e{episode}_{setting_name(setting)}_{attempt}"
             cmd = [p.hexashell_python, "-m", "hexashell.benches.robocasa.pilot", "--task", task, "--seed", str(int(episode)),
                    "--split", "demo", "--out", str(run_dir), "--python", p.robocasa_python, "--sim-socket", slot.sock]
@@ -224,6 +226,23 @@ class PilotNode(RolloutNode):
         finally:
             self.free.put(slot)
 
+    def _run_hexashell(self, slot, task: str, episode: int, out: dict, t0: float, upload_uri: str) -> dict:
+        summary, record = self._play(slot, task, episode)   # RolloutNode's episode (split demo: the target states)
+        slot.served += 1
+        if record is None:
+            slot.restart("no record")
+            return {**out, "status": "failed", "error": "no record", "summary": summary, "seconds": round(time.time() - t0, 1)}
+        r = json.loads((record / "result.json").read_text())
+        out.update(success=bool(r.get("success")), end=r.get("end"), step=r.get("step"), step_limit=r.get("step_limit"),
+                   tokens=r.get("tokens") or {}, takeovers=None, takeover_steps=None, error=r.get("errors") or None,
+                   demo=(r.get("demo") or {}).get("id"))
+        out["status"] = "ok"
+        s3.sync_up(record, upload_uri, delete=True)
+        out["uri"] = upload_uri
+        shutil.rmtree(record, ignore_errors=True)
+        out["seconds"] = round(time.time() - t0, 1)
+        return out
+
     def shutdown(self) -> None:
         try:
             subprocess.run(self._docker + ["rm", "-f", self.s2_name], capture_output=True)
@@ -270,16 +289,31 @@ def run(cfg: Config, *, s1_ckpt: str, s2_ckpt: str, run_name: str, episodes: lis
     prefix = f"{S3_ROOT}/{run_name}"
     meta = {"s1_ckpt": s1_ckpt, "s2_ckpt": s2_ckpt, "episodes": episodes, "tasks": tasks, "settings": settings,
             "seen_only": seen_only, "hexashell_sets": cfg["rollout"].get("hexashell_sets"), "started": time.strftime("%F %T")}
+    # interleaved (episode, task, setting): every setting advances together, so a partial sweep compares fairly
+    if isinstance(episodes, int):   # N per task: the first N recordings after the task's held-out episodes
+        from ..eval import target as TG
+
+        held: dict[str, list[int]] = {}
+        for u in TG.units():
+            held.setdefault(u["task"], []).append(int(u["episode"]))
+        eps_of = {t: list(range(max(held[t]) + 1, max(held[t]) + 1 + episodes)) for t in tasks}
+        meta["episodes"] = {"rule": f"the first {episodes} recordings after each task's held-out episodes", "per_task": eps_of}
+    else:
+        eps_of = {t: list(episodes) for t in tasks}
+    n_per = max(len(v) for v in eps_of.values())
+    units = [{"task": t, "episode": eps_of[t][i], "setting": g} for i in range(n_per) for t in tasks
+             for g in settings if i < len(eps_of[t])]
+    key = lambda u: f"{setting_name(u['setting'])}/{u['task']}__target__episode_{int(u['episode']):06d}"  # noqa: E731
     if s3.read_json(f"{prefix}/run.json", default=None) is None:
         s3.write_json(f"{prefix}/run.json", meta)
-    # interleaved (episode, task, setting): every setting advances together, so a partial sweep compares fairly
-    units = [{"task": t, "episode": e, "setting": g} for e in episodes for t in tasks for g in settings]
-    key = lambda u: f"{setting_name(u['setting'])}/{u['task']}__target__episode_{int(u['episode']):06d}"  # noqa: E731
+    wanted = {key(u) for u in units}
     done_keys = {uri[len(prefix) + 1:].rsplit("/", 2)[0] for uri, _ in s3.iter_keys(prefix + "/") if uri.endswith("/pilot.json")}
     results: list[dict] = []
+    done_keys &= wanted   # records of other episodes / settings (an earlier grid) are left out
     for k in done_keys:   # resumed: the finished episodes count from their records
         res = s3.read_json(f"{prefix}/{k}/result.json", default={}) or {}
         sname, flat = k.split("/", 1)
+        res = res or {}
         task, ep = flat.split("__target__episode_")
         results.append({"task": task, "episode": int(ep), "setting_name": sname, "status": "ok", **res})
     todo = [u for u in units if key(u) not in done_keys]
@@ -313,7 +347,7 @@ def run(cfg: Config, *, s1_ckpt: str, s2_ckpt: str, run_name: str, episodes: lis
                                                             upload_uri=f"{prefix}/{key(u)}"),
              on_result=on_result, on_status=lambda i, n: write_summaries(), request_gpus=request_gpus or True)
     out = write_summaries()
-    if all(v["episodes"] >= len(tasks) * len(episodes) for v in out.values()):
+    if all(v["episodes"] >= sum(len(v2) for v2 in eps_of.values()) for v in out.values()):
         s3.write_json(f"{prefix}/_DONE", {**out, "finished": time.strftime("%F %T")})
     return out
 
@@ -326,7 +360,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--s1-ckpt", required=True)
     ap.add_argument("--s2-ckpt", required=True)
     ap.add_argument("--run", required=True)
-    ap.add_argument("--episodes", default="30-32", help="'30-32' or '0,1'")
+    ap.add_argument("--episodes", default="after:5", help="'after:5' (the first 5 recordings after each task's held-out "
+                                                             "episodes), '30-32' or '0,1'")
     ap.add_argument("--tasks", default="")
     ap.add_argument("--seen-only", action="store_true")
     ap.add_argument("--grid", default="", help="e.g. 'tau=0.5,0.7;cooldown=3;cap=4'")
@@ -337,7 +372,8 @@ def main(argv: list[str] | None = None) -> int:
     cfg = Config.load(args.config, args.set)
     s3.configure(None, cfg.region)
     e = args.episodes
-    eps = list(range(int(e.split("-")[0]), int(e.split("-")[1]) + 1)) if "-" in e else [int(x) for x in e.split(",")]
+    eps = (int(e.split(":")[1]) if e.startswith("after:") else
+           list(range(int(e.split("-")[0]), int(e.split("-")[1]) + 1)) if "-" in e else [int(x) for x in e.split(",")])
     print(json.dumps(run(cfg, s1_ckpt=args.s1_ckpt, s2_ckpt=args.s2_ckpt, run_name=args.run, episodes=eps,
                          tasks=[t for t in args.tasks.split(",") if t] or None, seen_only=args.seen_only,
                          settings=grid(args.grid), nodes=args.nodes, request_gpus=args.request_gpus), indent=1))
