@@ -39,12 +39,18 @@ KEYS = {"tau": "pilot_tau", "cooldown": "pilot_cooldown", "cap": "pilot_max_take
 
 
 def grid(spec: str) -> list[dict]:
-    """'tau=0.5,0.7;cooldown=3' -> [{'tau': 0.5, 'cooldown': 3}, {'tau': 0.7, 'cooldown': 3}]."""
-    axes = []
-    for part in [p for p in spec.split(";") if p.strip()]:
-        k, vs = part.split("=", 1)
-        axes.append([(k.strip(), float(v) if "." in v else int(v)) for v in vs.split(",")])
-    return [dict(c) for c in itertools.product(*axes)] if axes else [{}]
+    """'tau=0.5,0.7;cooldown=3' -> [{'tau': 0.5, 'cooldown': 3}, {'tau': 0.7, 'cooldown': 3}]; grids joined by '|'
+    are added up ('cap=0 | cooldown=3;cap=2,4,8': the baseline and three settings)."""
+    out = []
+    for one in spec.split("|"):
+        axes = []
+        for part in [p for p in one.split(";") if p.strip()]:
+            k, vs = part.split("=", 1)
+            axes.append([(k.strip(), float(v) if "." in v else int(v)) for v in vs.split(",")])
+        for c in (itertools.product(*axes) if axes else [()]):
+            if dict(c) not in out:
+                out.append(dict(c))
+    return out or [{}]
 
 
 def setting_name(g: dict) -> str:
@@ -266,7 +272,8 @@ def run(cfg: Config, *, s1_ckpt: str, s2_ckpt: str, run_name: str, episodes: lis
             "seen_only": seen_only, "hexashell_sets": cfg["rollout"].get("hexashell_sets"), "started": time.strftime("%F %T")}
     if s3.read_json(f"{prefix}/run.json", default=None) is None:
         s3.write_json(f"{prefix}/run.json", meta)
-    units = [{"task": t, "episode": e, "setting": g} for g in settings for t in tasks for e in episodes]
+    # interleaved (episode, task, setting): every setting advances together, so a partial sweep compares fairly
+    units = [{"task": t, "episode": e, "setting": g} for e in episodes for t in tasks for g in settings]
     key = lambda u: f"{setting_name(u['setting'])}/{u['task']}__target__episode_{int(u['episode']):06d}"  # noqa: E731
     done_keys = {uri[len(prefix) + 1:].rsplit("/", 2)[0] for uri, _ in s3.iter_keys(prefix + "/") if uri.endswith("/pilot.json")}
     results: list[dict] = []
