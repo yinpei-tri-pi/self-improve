@@ -328,7 +328,13 @@ def run(cfg: Config, *, s1_ckpt: str, s2_ckpt: str, run_name: str, episodes: lis
     if s3.read_json(f"{prefix}/run.json", default=None) is None:
         s3.write_json(f"{prefix}/run.json", meta)
     wanted = {key(u) for u in units}
-    done_keys = {uri[len(prefix) + 1:].rsplit("/", 2)[0] for uri, _ in s3.iter_keys(prefix + "/") if uri.endswith("/pilot.json")}
+    # a finished episode: <setting>/<Task>__target__episode_N/pilot.json (a Harness episode) or .../result.json at that
+    # depth (also plain HexaShell); takeovers/ sit deeper and are not counted
+    done_keys = set()
+    for uri, _ in s3.iter_keys(prefix + "/"):
+        parts = uri[len(prefix) + 1:].split("/")
+        if len(parts) == 3 and parts[2] in ("pilot.json", "result.json"):
+            done_keys.add(f"{parts[0]}/{parts[1]}")
     results: list[dict] = []
     done_keys &= wanted   # records of other episodes / settings (an earlier grid) are left out
     for k in done_keys:   # resumed: the finished episodes count from their records
