@@ -69,6 +69,8 @@ class PilotNode(RolloutNode):
         self.p = p
         self.label = label
         self.s2_ckpt = s2_ckpt
+        self._docker = self._docker_cmd()
+        self._clear_stale_s2(self._docker, self._gpu())   # before S1 / SAM3 load: stale containers hold the GPU
         super().__init__(cfg, 0, s1_ckpt, node_name=None)   # S1 + SAM3 (+ checks), slots start lazily
         self._ensure_clip_deps()
         self.paths.machine["HEXASHELL_ROBOCASA_DEMOS"] = str(self._target_states())
@@ -105,9 +107,8 @@ class PilotNode(RolloutNode):
 
         from ..rollout.node import Proc
 
-        real = shutil.which("docker") or "/usr/bin/docker"   # the real binary: the wrapper below must not call itself
-        sudo = subprocess.run([real, "info"], capture_output=True).returncode != 0
-        dk = ["sudo", "-n", real] if sudo else [real]
+        dk = self._docker
+        sudo = dk[0] == "sudo"
         if subprocess.run(dk + ["image", "inspect", S2_IMAGE], capture_output=True).returncode != 0:
             self.note("pulling the System2 vLLM image")
             pw = subprocess.run(["aws", "ecr", "get-login-password", "--region", "us-west-2"], capture_output=True,
@@ -125,7 +126,7 @@ class PilotNode(RolloutNode):
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
         sys2 = Path(os.path.expanduser(os.environ.get("SI_SYS2_DIR", "~/sys2_train_eval")))
-        self.s2_name = f"si-pilot-s2-{port}"
+        self.s2_name = f"si-pilot-s2-g{self.gpu}-{port}"
         env = dict(os.environ, PATH=f"{bin_dir}:{os.environ.get('PATH', '')}", MODEL_DIR=str(self._fetch_s2()),
                    GPU=self.gpu, GPU_FRAC=str(self.p.get("s2_gpu_frac", 0.3)), PORT=str(port), NAME=self.s2_name,
                    MEDIA_DIR=str(self.dir / "media"), LOG_DIR=str(self.dir))
@@ -133,7 +134,6 @@ class PilotNode(RolloutNode):
             env["GPU_RUN_ARGS"] = str(self.p["s2_gpu_run_args"]).format(gpu=self.gpu)
         self.s2 = Proc(["bash", str(sys2 / "scripts/serve_system2_vllm.sh")], env=env, cwd=sys2,
                        log=self.dir / "logs" / "s2_server.log")
-        self._docker = dk
         deadline = time.time() + 3600
         while True:
             try:
@@ -142,11 +142,32 @@ class PilotNode(RolloutNode):
                 break
             except Exception:  # noqa: BLE001
                 if not self.s2.alive() or time.time() > deadline:
-                    tail = self.s2.log.read_text(errors="replace")[-2500:] if self.s2.log.exists() else ""
+                    text = self.s2.log.read_text(errors="replace") if self.s2.log.exists() else ""
+                    errs = [ln for ln in text.splitlines() if any(w in ln for w in ("Error", "error:", "CUDA", "memory", "FATAL"))]
+                    tail = "\n".join(errs[-12:]) + "\n...\n" + text[-800:]
                     raise RuntimeError(f"S2 vLLM failed (exit {self.s2.p.poll()}; {self.s2.log}):\n{tail}") from None
                 time.sleep(10)
         self.note(f"System2 ready :{port} ({self.s2_model})")
         return port
+
+    @staticmethod
+    def _docker_cmd() -> list[str]:
+        real = shutil.which("docker") or "/usr/bin/docker"   # the real binary: the wrapper below must not call itself
+        return [real] if subprocess.run([real, "info"], capture_output=True).returncode == 0 else ["sudo", "-n", real]
+
+    @staticmethod
+    def _clear_stale_s2(dk: list[str], gpu: str) -> None:
+        """S2 containers an earlier actor on this GPU left behind (a stopped job kills its actors, not their docker
+        containers): they hold the GPU's memory, so this node's SAM3 / vLLM would fail to start. Containers are named
+        by GPU (si-pilot-s2-g<gpu>-<port>); the older unnamed-GPU ones (si-pilot-s2-<port>) are all stale."""
+        import re
+
+        names = subprocess.run(dk + ["ps", "-a", "--format", "{{.Names}}"], capture_output=True, text=True).stdout.split()
+        stale = [n for n in names if n.startswith(f"si-pilot-s2-g{gpu}-") or re.fullmatch(r"si-pilot-s2-\d+", n)]
+        if stale:
+            subprocess.run(dk + ["rm", "-f", *stale], capture_output=True)
+            print(f"gpu {gpu}: removed stale System2 containers {stale}", flush=True)
+            time.sleep(5)
 
     # -- episodes --------------------------------------------------------------------------------------------
     def run_pilot(self, task: str, episode: int, setting: dict, attempt: int = 1, *, upload_uri: str) -> dict:
@@ -345,7 +366,8 @@ def run(cfg: Config, *, s1_ckpt: str, s2_ckpt: str, run_name: str, episodes: lis
              units=todo, key=key, ok=lambda r: r.get("status") == "ok", n_nodes=nodes, slots=slots,
              submit=lambda node, u, a: node.run_pilot.remote(u["task"], u["episode"], u["setting"], a,
                                                             upload_uri=f"{prefix}/{key(u)}"),
-             on_result=on_result, on_status=lambda i, n: write_summaries(), request_gpus=request_gpus or True)
+             on_result=on_result, on_status=lambda i, n: write_summaries(), request_gpus=request_gpus or True,
+             max_start_failures=4 * nodes)   # a bad node is replaced; the job ends only when many fail
     out = write_summaries()
     if all(v["episodes"] >= sum(len(v2) for v2 in eps_of.values()) for v in out.values()):
         s3.write_json(f"{prefix}/_DONE", {**out, "finished": time.strftime("%F %T")})
