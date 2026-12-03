@@ -317,7 +317,7 @@ def run(cfg: Config, *, s1_ckpt: str, s2_ckpt: str, run_name: str, episodes: lis
         task, ep = flat.split("__target__episode_")
         results.append({"task": task, "episode": int(ep), "setting_name": sname, "status": "ok", **res})
     todo = [u for u in units if key(u) not in done_keys]
-    print(f"{run_name}: {len(units)} episodes ({len(settings)} settings x {len(tasks)} tasks x {len(episodes)}), "
+    print(f"{run_name}: {len(units)} episodes ({len(settings)} settings x {len(tasks)} tasks x {n_per}), "
           f"{len(units) - len(todo)} done, {len(todo)} to run", flush=True)
     ray.init(address="auto")
     RayNode = ray.remote(num_gpus=1)(PilotNode)
