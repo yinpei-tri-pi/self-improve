@@ -311,14 +311,18 @@ def run(cfg: Config, *, s1_ckpt: str, s2_ckpt: str, run_name: str, episodes: lis
     meta = {"s1_ckpt": s1_ckpt, "s2_ckpt": s2_ckpt, "episodes": episodes, "tasks": tasks, "settings": settings,
             "seen_only": seen_only, "hexashell_sets": cfg["rollout"].get("hexashell_sets"), "started": time.strftime("%F %T")}
     # interleaved (episode, task, setting): every setting advances together, so a partial sweep compares fairly
-    if isinstance(episodes, int):   # N per task: the first N recordings after the task's held-out episodes
+    if isinstance(episodes, int) or episodes == "heldout":
         from ..eval import target as TG
 
         held: dict[str, list[int]] = {}
         for u in TG.units():
             held.setdefault(u["task"], []).append(int(u["episode"]))
-        eps_of = {t: list(range(max(held[t]) + 1, max(held[t]) + 1 + episodes)) for t in tasks}
-        meta["episodes"] = {"rule": f"the first {episodes} recordings after each task's held-out episodes", "per_task": eps_of}
+        if episodes == "heldout":   # the held-out episodes themselves (the final evaluation: 30 per task)
+            eps_of = {t: sorted(held[t]) for t in tasks}
+            meta["episodes"] = {"rule": "the held-out episodes (selfimprove.eval.target.units)", "per_task": eps_of}
+        else:   # N per task: the first N recordings after the task's held-out episodes (tuning)
+            eps_of = {t: list(range(max(held[t]) + 1, max(held[t]) + 1 + episodes)) for t in tasks}
+            meta["episodes"] = {"rule": f"the first {episodes} recordings after each task's held-out episodes", "per_task": eps_of}
     else:
         eps_of = {t: list(episodes) for t in tasks}
     n_per = max(len(v) for v in eps_of.values())
@@ -388,8 +392,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--s1-ckpt", required=True)
     ap.add_argument("--s2-ckpt", required=True)
     ap.add_argument("--run", required=True)
-    ap.add_argument("--episodes", default="after:5", help="'after:5' (the first 5 recordings after each task's held-out "
-                                                             "episodes), '30-32' or '0,1'")
+    ap.add_argument("--episodes", default="after:5", help="'heldout' (the held-out 30 per task), 'after:5' (the first 5 "
+                                                             "recordings after each task's held-out episodes), '30-32' or '0,1'")
     ap.add_argument("--tasks", default="")
     ap.add_argument("--seen-only", action="store_true")
     ap.add_argument("--grid", default="", help="e.g. 'tau=0.5,0.7;cooldown=3;cap=4'")
@@ -400,7 +404,7 @@ def main(argv: list[str] | None = None) -> int:
     cfg = Config.load(args.config, args.set)
     s3.configure(None, cfg.region)
     e = args.episodes
-    eps = (int(e.split(":")[1]) if e.startswith("after:") else
+    eps = ("heldout" if e == "heldout" else int(e.split(":")[1]) if e.startswith("after:") else
            list(range(int(e.split("-")[0]), int(e.split("-")[1]) + 1)) if "-" in e else [int(x) for x in e.split(",")])
     print(json.dumps(run(cfg, s1_ckpt=args.s1_ckpt, s2_ckpt=args.s2_ckpt, run_name=args.run, episodes=eps,
                          tasks=[t for t in args.tasks.split(",") if t] or None, seen_only=args.seen_only,
